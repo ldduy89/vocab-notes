@@ -1,0 +1,276 @@
+// Gemini TTS gọi trực tiếp từ máy bằng key trong máy. Cùng cách làm với server bản web:
+// cùng model dự phòng, cùng giọng, cùng prompt theo trình độ, ghép PCM thành WAV, cache file,
+// và tính thời điểm bắt đầu từng câu để tô sáng câu đang đọc.
+import { toByteArray } from 'base64-js';
+import { File, Paths } from 'expo-file-system';
+
+import { getKeys, getLevel, type Level } from '@/services/gemini-settings';
+import {
+  computeMarks,
+  detectSpeakers,
+  findPauses,
+  flatSentences,
+  type Pause,
+} from '@/utils/sentences';
+
+// Các model TTS thử lần lượt (giống server)
+export const TTS_MODELS = [
+  'gemini-2.5-flash-preview-tts',
+  'gemini-2.5-pro-preview-tts',
+  'gemini-3.1-flash-tts-preview',
+  'gemini-3.8-flash-lite-tts',
+  'gemini-3.8-flash-tts',
+] as const;
+
+const VOICE = 'Kore';
+const SPEAKER_VOICES = [VOICE, 'Puck'];
+const SAMPLE_RATE = 24000;
+const CHUNK_MAX = 3000;
+const CACHE_VERSION = 'v2'; // đổi số này khi định dạng cache thay đổi
+
+// Gemini hiểu chỉ dẫn dạng "Say <cách đọc>: <nội dung>"; giống LEVEL_PROMPTS trong server
+const LEVEL_PROMPTS: Record<Level, string> = {
+  A1: 'Say very slowly and clearly, like a teacher speaking to a beginner, with a short pause between sentences: ',
+  A2: 'Say slowly and clearly, with a short pause between sentences: ',
+  B1: 'Say at a slightly slow, clear pace: ',
+  B2: 'Say at a natural, moderate pace: ',
+  C1: 'Say at a natural conversational pace: ',
+  C2: 'Say at a fast, fluent native-speaker pace: ',
+};
+
+type GeminiBody = {
+  candidates?: { content?: { parts?: { text?: string; inlineData?: { data?: string; mimeType?: string } }[] } }[];
+  error?: { message?: string };
+};
+
+export class GeminiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+const endpoint = (model: string) =>
+  `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+
+export async function callGemini(model: string, key: string, body: object): Promise<GeminiBody> {
+  const res = await fetch(endpoint(model), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+    body: JSON.stringify(body),
+  });
+  const text = await res.text();
+  let data: GeminiBody = {};
+  try {
+    data = JSON.parse(text) as GeminiBody;
+  } catch {
+    // không phải JSON, giữ data rỗng
+  }
+  if (!res.ok) throw new GeminiError(res.status, data.error?.message || text.slice(0, 200));
+  return data;
+}
+
+// Key hết hạn mức (429) hoặc sai / bị khoá (401, 403) được cho nghỉ, lần sau thử key khác trước.
+// Trạng thái nghỉ chỉ nằm trong bộ nhớ, mở lại app là thử lại từ đầu.
+const cooldown = new Map<string, number>();
+const COOL_QUOTA = 10 * 60 * 1000;
+const COOL_AUTH = 60 * 60 * 1000;
+
+export async function withKeys<T>(model: string, keys: string[], fn: (key: string) => Promise<T>): Promise<T> {
+  const now = Date.now();
+  const ready = keys.filter((k) => (cooldown.get(`${model}|${k}`) ?? 0) <= now);
+  let last: unknown = null;
+  for (const key of ready.length ? ready : keys) {
+    try {
+      return await fn(key);
+    } catch (e) {
+      last = e;
+      const id = `${model}|${key}`;
+      const status = e instanceof GeminiError ? e.status : 0;
+      if (status === 429) cooldown.set(id, Date.now() + COOL_QUOTA);
+      else if (status === 401 || status === 403) cooldown.set(id, Date.now() + COOL_AUTH);
+    }
+  }
+  throw last instanceof Error ? last : new Error('Không có key Gemini dùng được.');
+}
+
+// Gộp các dòng nguyên vẹn thành đoạn <= CHUNK_MAX ký tự, để nhãn người nói vẫn ở đầu dòng
+function chunkLines(content: string, max = CHUNK_MAX): string[] {
+  const out: string[] = [];
+  let cur = '';
+  for (const line of content.split('\n')) {
+    if (!line.trim()) continue;
+    if (line.length > max) {
+      if (cur) {
+        out.push(cur);
+        cur = '';
+      }
+      for (let i = 0; i < line.length; i += max) out.push(line.slice(i, i + max));
+      continue;
+    }
+    if (cur && cur.length + 1 + line.length > max) {
+      out.push(cur);
+      cur = line;
+    } else {
+      cur = cur ? `${cur}\n${line}` : line;
+    }
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
+type Pcm = { bytes: Uint8Array; rate: number };
+
+async function ttsChunk(
+  model: string,
+  key: string,
+  text: string,
+  level: Level,
+  speakers: [string, string] | null,
+): Promise<Pcm> {
+  const prompt = speakers
+    ? `${LEVEL_PROMPTS[level].replace(/:\s*$/, '')}. Read this conversation between ${speakers[0]} and ${speakers[1]}:\n${text}`
+    : LEVEL_PROMPTS[level] + text;
+  const speechConfig = speakers
+    ? {
+        multiSpeakerVoiceConfig: {
+          speakerVoiceConfigs: speakers.map((name, k) => ({
+            speaker: name,
+            voiceConfig: { prebuiltVoiceConfig: { voiceName: SPEAKER_VOICES[k] } },
+          })),
+        },
+      }
+    : { voiceConfig: { prebuiltVoiceConfig: { voiceName: VOICE } } };
+
+  const data = await callGemini(model, key, {
+    contents: [{ role: 'user', parts: [{ text: prompt }] }],
+    generationConfig: { responseModalities: ['AUDIO'], speechConfig },
+  });
+  const parts = data.candidates?.[0]?.content?.parts ?? [];
+  const inline = parts.find((p) => p.inlineData?.data)?.inlineData;
+  if (!inline?.data) throw new GeminiError(200, 'Gemini không trả về âm thanh.');
+  const rate = Number(/rate=(\d+)/.exec(inline.mimeType ?? '')?.[1]) || SAMPLE_RATE;
+  return { bytes: toByteArray(inline.data), rate };
+}
+
+// PCM 16-bit little-endian -> mẫu có dấu
+function pcmSamples(bytes: Uint8Array): Int16Array {
+  const n = bytes.length >> 1;
+  const out = new Int16Array(n);
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  for (let i = 0; i < n; i++) out[i] = dv.getInt16(i * 2, true);
+  return out;
+}
+
+// WAV 16-bit mono từ PCM thô (giống wavFromPcm của server)
+function wavFromPcm(pcm: Uint8Array, rate: number): Uint8Array {
+  const out = new Uint8Array(44 + pcm.length);
+  const dv = new DataView(out.buffer);
+  const str = (off: number, s: string) => {
+    for (let i = 0; i < s.length; i++) out[off + i] = s.charCodeAt(i);
+  };
+  str(0, 'RIFF');
+  dv.setUint32(4, 36 + pcm.length, true);
+  str(8, 'WAVE');
+  str(12, 'fmt ');
+  dv.setUint32(16, 16, true);
+  dv.setUint16(20, 1, true); // PCM
+  dv.setUint16(22, 1, true); // mono
+  dv.setUint32(24, rate, true);
+  dv.setUint32(28, rate * 2, true);
+  dv.setUint16(32, 2, true);
+  dv.setUint16(34, 16, true);
+  str(36, 'data');
+  dv.setUint32(40, pcm.length, true);
+  out.set(pcm, 44);
+  return out;
+}
+
+// Hash ngắn để đặt tên file cache theo nội dung
+function hashOf(s: string): string {
+  let h = 5381;
+  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
+  return (h >>> 0).toString(16);
+}
+
+export type Synth = { uri: string; cached: boolean; marks: number[] | null };
+
+// Đọc cả ghi chú bằng Gemini. Trả về file WAV trong bộ nhớ đệm của máy và thời điểm bắt đầu từng câu.
+// Nếu đã đọc nội dung này trước đó (cùng trình độ, cùng hội thoại) thì dùng lại file cũ, không gọi Gemini.
+export async function synthesizeNote(content: string): Promise<Synth> {
+  const keys = await getKeys();
+  if (!keys.length) throw new Error('Chưa có key Gemini. Vào tab Cài đặt để thêm key.');
+
+  const level = await getLevel();
+  const speakers = detectSpeakers(content);
+  const chunks = chunkLines(content);
+  if (!chunks.length) throw new Error('Không có nội dung để đọc.');
+
+  const name = `tts-${hashOf(`${CACHE_VERSION}|${level}|${speakers ? speakers.join('|') : ''}|${content}`)}`;
+  const file = new File(Paths.cache, `${name}.wav`);
+  const meta = new File(Paths.cache, `${name}.json`);
+  if (file.exists) {
+    let marks: number[] | null = null;
+    if (meta.exists) {
+      try {
+        marks = (JSON.parse(await meta.text()) as { marks: number[] | null }).marks ?? null;
+      } catch {
+        marks = null;
+      }
+    }
+    return { uri: file.uri, cached: true, marks };
+  }
+
+  let lastErr: Error = new Error('không rõ lỗi');
+  for (const model of TTS_MODELS) {
+    try {
+      const pieces: Pcm[] = [];
+      for (const text of chunks) {
+        pieces.push(await withKeys(model, keys, (key) => ttsChunk(model, key, text, level, speakers)));
+      }
+
+      // Thời điểm bắt đầu mỗi đoạn và các quãng lặng (chỗ nối giữa các đoạn luôn là ranh giới câu)
+      const pauses: Pause[] = [];
+      let t0 = 0;
+      pieces.forEach((piece, n) => {
+        if (n > 0) pauses.push({ a: t0, b: t0, dur: 0.5 });
+        const samples = pcmSamples(piece.bytes);
+        for (const p of findPauses(samples, piece.rate, t0)) pauses.push(p);
+        t0 += samples.length / piece.rate;
+      });
+      const marks = computeMarks(flatSentences(content, speakers), pauses, t0);
+
+      const total = pieces.reduce((n, p) => n + p.bytes.length, 0);
+      const pcm = new Uint8Array(total);
+      let off = 0;
+      for (const p of pieces) {
+        pcm.set(p.bytes, off);
+        off += p.bytes.length;
+      }
+      const rate = pieces[pieces.length - 1].rate;
+
+      file.create({ overwrite: true });
+      file.write(wavFromPcm(pcm, rate));
+      meta.create({ overwrite: true });
+      meta.write(JSON.stringify({ marks }));
+      return { uri: file.uri, cached: false, marks };
+    } catch (e) {
+      lastErr = e instanceof Error ? e : new Error(String(e));
+    }
+  }
+  throw new Error(`Gemini không đọc được: ${lastErr.message}`);
+}
+
+// Thử một key: gọi model dịch với một câu ngắn
+export async function testKey(key: string, model: string): Promise<{ ok: boolean; text: string }> {
+  try {
+    const data = await callGemini(model, key, {
+      contents: [{ role: 'user', parts: [{ text: 'Reply with the single word: OK' }] }],
+    });
+    const sample = (data.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? '').join('').trim();
+    return { ok: true, text: `dùng được ✓ (${sample.slice(0, 40) || 'không có nội dung'})` };
+  } catch (e) {
+    return { ok: false, text: e instanceof Error ? e.message : 'lỗi không xác định' };
+  }
+}
