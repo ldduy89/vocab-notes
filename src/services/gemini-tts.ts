@@ -204,7 +204,7 @@ type CacheMeta = {
   ends?: number[] | null;
   src?: string;
   pauseMarks?: number[] | null; // mốc theo khoảng nghỉ (để so sánh)
-  geminiMarks?: number[]; // mốc Gemini trả về, trước khi snap
+  geminiMarks?: number[]; // mốc Gemini trả về (đang dùng để phát)
   geminiEnds?: number[];
 };
 
@@ -220,9 +220,9 @@ async function timeWithGemini(
 ): Promise<{ starts: number[]; ends: number[] } | null> {
   const list = texts.map((t, i) => `${i + 1}. ${t}`).join('\n');
   const prompt =
-    `The audio reads the numbered sentences below, in order. For each sentence give the time in seconds, ` +
-    `measured from the start of the audio, when the speaker starts and finishes saying it. Ignore silence. ` +
-    `Reply ONLY with a JSON array of ${texts.length} objects like [{"i": 1, "start": 0.00, "end": 1.20}].\n\n${list}`;
+    `The audio reads the numbered sentences below, in order. For each sentence give the time in MILLISECONDS ` +
+    `(integers), measured from the start of the audio, when the speaker starts and finishes saying it. Ignore silence. ` +
+    `Reply ONLY with a JSON array of ${texts.length} objects like [{"i": 1, "start": 0, "end": 1200}].\n\n${list}`;
   try {
     const data = await withKeys(model, keys, (key) =>
       callGemini(model, key, {
@@ -243,8 +243,9 @@ async function timeWithGemini(
     const starts: number[] = [];
     const ends: number[] = [];
     for (const it of arr as { start?: unknown; end?: unknown }[]) {
-      const s0 = Number(it?.start);
-      const e0 = Number(it?.end);
+      // Gemini trả về mili giây; đổi sang giây để dùng trong app
+      const s0 = Number(it?.start) / 1000;
+      const e0 = Number(it?.end) / 1000;
       if (!Number.isFinite(s0) || !Number.isFinite(e0)) return null;
       starts.push(clamp(s0));
       ends.push(clamp(e0));
@@ -257,32 +258,15 @@ async function timeWithGemini(
   }
 }
 
-// Đưa mốc Gemini về khoảng lặng gần nhất (trong ±0.6s) để đầu / cuối câu sát chỗ ngắt thật
-function snapToPauses(g: { starts: number[]; ends: number[] }, pauses: Pause[]): { starts: number[]; ends: number[] } {
-  const near = (t: number, cands: number[]) => {
-    let best = t;
-    let bd = 0.6;
-    for (const c of cands) {
-      const d = Math.abs(c - t);
-      if (d <= bd) {
-        bd = d;
-        best = c;
-      }
-    }
-    return best;
-  };
-  const bStarts = pauses.map((p) => p.b);
-  const aEnds = pauses.map((p) => p.a);
-  const starts = g.starts.map((t) => near(t, bStarts));
-  const ends = g.ends.map((t) => near(t, aEnds));
+// Mốc Gemini dùng nguyên văn; chỉ sửa khi thứ tự bị đảo (đầu câu không lùi về trước cuối câu trước)
+function orderedTimes(g: { starts: number[]; ends: number[] }): { starts: number[]; ends: number[] } {
+  const starts = g.starts.slice();
+  const ends = g.ends.slice();
   for (let k = 0; k < starts.length; k++) {
     if (k > 0 && starts[k] < ends[k - 1]) starts[k] = ends[k - 1];
     if (ends[k] < starts[k]) ends[k] = starts[k];
   }
-  return {
-    starts: starts.map((x) => Math.round(x * 1000) / 1000),
-    ends: ends.map((x) => Math.round(x * 1000) / 1000),
-  };
+  return { starts, ends };
 }
 
 // Các câu theo đúng thứ tự hiển thị (cùng cách tách với ghi chú)
@@ -375,7 +359,7 @@ export async function synthesizeNote(content: string): Promise<Synth> {
       const wav = wavFromPcm(pcm, rate);
       file.write(wav);
 
-      // Ưu tiên: Whisper (nếu có dịch vụ) → Gemini đọc thời điểm + snap vào khoảng lặng → khoảng nghỉ.
+      // Ưu tiên: Whisper (nếu có dịch vụ) → mốc Gemini đọc từ audio → khoảng nghỉ.
       // Lưu cả mốc khoảng nghỉ và mốc Gemini để so sánh.
       const aligned = await tryAlign(file.uri, texts, lang);
       let result: CacheMeta;
@@ -384,10 +368,10 @@ export async function synthesizeNote(content: string): Promise<Synth> {
       } else {
         const g = await timeWithGemini(wav, texts, keys, await getModel(), t0);
         if (g) {
-          const snapped = snapToPauses(g, pauses);
+          const t = orderedTimes(g);
           result = {
-            marks: snapped.starts,
-            ends: snapped.ends,
+            marks: t.starts,
+            ends: t.ends,
             src: 'gemini',
             pauseMarks: marks,
             geminiMarks: g.starts,
