@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { CACHE_KEYS, loadCache, saveCache } from '@/services/cache';
+import { clearNoteCache } from '@/services/gemini-tts';
+import { clearOverridesFor } from '@/services/sentence-overrides';
 import { fetchNotes, removeNote, upsertNote } from '@/services/sheet';
 import type { Note, NoteDraft } from '@/types/sheet';
 import { groupBlocks, newId, sortByPos } from '@/utils/notes';
@@ -60,6 +62,8 @@ export function useNotes() {
             updatedAt: now,
             pos: notes.length ? Math.min(...notes.map((n) => n.pos)) - 1 : 0,
           };
+      // Đổi nội dung thì audio cũ không còn đúng: xóa cache của ghi chú
+      if (existing && existing.content !== draft.content) clearNoteCache(existing.id);
       commit(existing ? notes.map((n) => (n.id === note.id ? note : n)) : [note, ...notes]);
       try {
         await upsertNote(note);
@@ -73,6 +77,8 @@ export function useNotes() {
 
   const remove = useCallback(
     async (id: string) => {
+      clearNoteCache(id);
+      clearOverridesFor(id);
       commit(notes.filter((n) => n.id !== id));
       try {
         await removeNote(id);

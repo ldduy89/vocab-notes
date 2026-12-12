@@ -4,7 +4,7 @@
 import { fromByteArray, toByteArray } from 'base64-js';
 import { ALIGN_URL } from '@/config';
 import { alignSentences } from '@/services/align';
-import { File, Paths } from 'expo-file-system';
+import { Directory, File, Paths } from 'expo-file-system';
 
 import { getKeys, getLevel, getModel, type Level } from '@/services/gemini-settings';
 import {
@@ -190,6 +190,18 @@ function wavFromPcm(pcm: Uint8Array, rate: number): Uint8Array {
   return out;
 }
 
+// Xóa mọi file audio cache của một ghi chú (khi đổi nội dung hoặc xóa ghi chú)
+export function clearNoteCache(noteId: string): void {
+  try {
+    const prefix = `tts-${noteId}-`;
+    for (const item of new Directory(Paths.cache).list()) {
+      if (item instanceof File && item.name.startsWith(prefix)) item.delete();
+    }
+  } catch {
+    // thư mục cache chưa có hoặc không đọc được: không có gì để xóa
+  }
+}
+
 // Hash ngắn để đặt tên file cache theo nội dung
 function hashOf(s: string): string {
   let h = 5381;
@@ -292,7 +304,7 @@ const writeMeta = (meta: File, data: CacheMeta): void => {
 
 // Đọc cả ghi chú bằng Gemini. Trả về file WAV trong bộ nhớ đệm của máy và thời điểm bắt đầu từng câu.
 // Nếu đã đọc nội dung này trước đó (cùng trình độ, cùng hội thoại) thì dùng lại file cũ, không gọi Gemini.
-export async function synthesizeNote(content: string): Promise<Synth> {
+export async function synthesizeNote(content: string, noteId: string): Promise<Synth> {
   const keys = await getKeys();
   if (!keys.length) throw new Error('Chưa có key Gemini. Vào tab Cài đặt để thêm key.');
 
@@ -301,7 +313,8 @@ export async function synthesizeNote(content: string): Promise<Synth> {
   const chunks = chunkLines(content);
   if (!chunks.length) throw new Error('Không có nội dung để đọc.');
 
-  const name = `tts-${hashOf(`${CACHE_VERSION}|${level}|${speakers ? speakers.join('|') : ''}|${content}`)}`;
+  // Tên file có mã ghi chú để xóa được đúng file khi đổi nội dung hoặc xóa ghi chú
+  const name = `tts-${noteId}-${hashOf(`${CACHE_VERSION}|${level}|${speakers ? speakers.join('|') : ''}|${content}`)}`;
   const file = new File(Paths.cache, `${name}.wav`);
   const meta = new File(Paths.cache, `${name}.json`);
   const texts = sentenceTexts(content);

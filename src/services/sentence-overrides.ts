@@ -2,6 +2,8 @@
 // Mốc chỉnh gắn với trình độ vì tốc độ đọc khác nhau thì thời lượng khác nhau.
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
+import { LEVELS } from '@/services/gemini-settings';
+
 export type Ovr = { text: string; start?: number; end?: number };
 export type OvrMap = Record<string, Ovr>; // khoá: "dòng-phần", ví dụ "2-0"
 
@@ -13,6 +15,15 @@ export async function loadOverrides(noteId: string, level: string): Promise<OvrM
     return raw ? (JSON.parse(raw) as OvrMap) : {};
   } catch {
     return {};
+  }
+}
+
+// Xóa mốc chỉnh của ghi chú (khi xóa ghi chú), ở mọi trình độ
+export async function clearOverridesFor(noteId: string): Promise<void> {
+  try {
+    await AsyncStorage.multiRemove(LEVELS.map((l) => keyOf(noteId, l)));
+  } catch {
+    // bỏ qua
   }
 }
 

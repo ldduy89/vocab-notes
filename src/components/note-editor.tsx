@@ -423,7 +423,7 @@ export function NoteEditor({ draft, groups, words, onSaveWord, onRemoveWord, onS
     setTtsError(null);
     const token = tokenRef.current;
     try {
-      const { uri, marks, ends } = await synthesizeNote(saved.content);
+      const { uri, marks, ends } = await synthesizeNote(saved.content, saved.id ?? 'new');
       if (token !== tokenRef.current) return null; // đã chuyển chế độ / đóng trong lúc chờ
       await setAudioModeAsync({ playsInSilentMode: true });
       const p = createAudioPlayer(uri);
