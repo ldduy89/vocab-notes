@@ -23,10 +23,23 @@ import {
   type Level,
 } from '@/services/gemini-settings';
 import { testKey } from '@/services/gemini-tts';
+import { pullRemoteConfig, pushLocalConfig } from '@/services/config-sync';
+import { clearSheetConfig, getSheetConfig, isValidSheetUrl, saveSheetConfig } from '@/services/sheet-settings';
+import { testSheet } from '@/services/sheet';
 
 type TestLine = { hint: string; ok: boolean; text: string };
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : 'Lỗi không xác định');
+
+// Đẩy cài đặt lên Sheet; trả về câu báo lỗi nếu không đồng bộ được
+const syncUp = async (): Promise<string | null> => {
+  try {
+    await pushLocalConfig();
+    return null;
+  } catch (e) {
+    return `chưa đồng bộ lên Sheet (${errText(e)})`;
+  }
+};
 
 export default function SettingsScreen() {
   const theme = useTheme();
@@ -37,16 +50,26 @@ export default function SettingsScreen() {
   const [notice, setNotice] = useState<{ text: string; ok: boolean } | null>(null);
   const [tests, setTests] = useState<TestLine[]>([]);
   const [testing, setTesting] = useState(false);
+  const [sheetUrl, setSheetUrl] = useState('');
+  const [sheetSecret, setSheetSecret] = useState('');
+  const [sheetNotice, setSheetNotice] = useState<{ text: string; ok: boolean } | null>(null);
+  const [sheetTesting, setSheetTesting] = useState(false);
 
   const load = useCallback(async () => {
     setKeys(await getKeys());
     setModelText(await getModel());
     setLevelState(await getLevel());
+    const sheet = await getSheetConfig();
+    setSheetUrl(sheet.url);
+    setSheetSecret(sheet.secret);
   }, []);
 
   useFocusEffect(
     useCallback(() => {
-      load();
+      // Kéo cài đặt từ Sheet về trước (lỗi mạng thì dùng bản trên máy)
+      pullRemoteConfig()
+        .catch(() => {})
+        .finally(() => load());
     }, [load]),
   );
 
@@ -59,8 +82,9 @@ export default function SettingsScreen() {
         msg = `Đã lưu ✓ (thêm ${r.added} key; hiện có ${r.total}/${MAX_KEYS})`;
       }
       await setModel(model);
+      const syncErr = await syncUp();
       await load();
-      setNotice({ text: msg, ok: true });
+      setNotice(syncErr ? { text: `Đã lưu trên máy, ${syncErr}`, ok: false } : { text: msg, ok: true });
     } catch (e) {
       setNotice({ text: errText(e), ok: false });
     }
@@ -68,7 +92,9 @@ export default function SettingsScreen() {
 
   const removeAt = async (index: number) => {
     await removeKey(index);
+    const syncErr = await syncUp();
     await load();
+    if (syncErr) setNotice({ text: `Đã xóa trên máy, ${syncErr}`, ok: false });
   };
 
   const clearAll = () =>
@@ -79,8 +105,9 @@ export default function SettingsScreen() {
         style: 'destructive',
         onPress: async () => {
           await saveKeys([]);
+          const syncErr = await syncUp();
           await load();
-          setNotice({ text: 'Đã xóa hết key ✓', ok: true });
+          setNotice(syncErr ? { text: `Đã xóa hết key trên máy, ${syncErr}`, ok: false } : { text: 'Đã xóa hết key ✓', ok: true });
         },
       },
     ]);
@@ -112,7 +139,46 @@ export default function SettingsScreen() {
   const pickLevel = async (l: Level) => {
     setLevelState(l);
     await setLevel(l);
+    const syncErr = await syncUp();
+    if (syncErr) setNotice({ text: `Đã lưu trên máy, ${syncErr}`, ok: false });
   };
+
+  const saveSheet = async () => {
+    const url = sheetUrl.trim();
+    if (url && !isValidSheetUrl(url)) {
+      setSheetNotice({ text: 'Địa chỉ phải bắt đầu bằng https://script.google.com và kết thúc bằng /exec', ok: false });
+      return;
+    }
+    try {
+      await saveSheetConfig({ url, secret: sheetSecret });
+      setSheetNotice({ text: 'Đã lưu cấu hình Google Sheet ✓', ok: true });
+    } catch (e) {
+      setSheetNotice({ text: errText(e), ok: false });
+    }
+  };
+
+  const runSheetTest = async () => {
+    setSheetTesting(true);
+    setSheetNotice(null);
+    const r = await testSheet({ url: sheetUrl, secret: sheetSecret });
+    setSheetNotice({ text: r.text, ok: r.ok });
+    setSheetTesting(false);
+  };
+
+  const clearSheet = () =>
+    Alert.alert('Xóa cấu hình Sheet', 'Xóa địa chỉ và mã bí mật Google Sheet đã lưu trên máy?', [
+      { text: 'Hủy', style: 'cancel' },
+      {
+        text: 'Xóa',
+        style: 'destructive',
+        onPress: async () => {
+          await clearSheetConfig();
+          setSheetUrl('');
+          setSheetSecret('');
+          setSheetNotice({ text: 'Đã xóa cấu hình Sheet ✓', ok: true });
+        },
+      },
+    ]);
 
   const inputStyle = [styles.input, { color: theme.text, backgroundColor: theme.backgroundElement }];
 
@@ -121,7 +187,66 @@ export default function SettingsScreen() {
       <SafeAreaView style={styles.safeArea}>
         <ScrollView contentContainerStyle={styles.body}>
           <ThemedText type="subtitle">Cài đặt</ThemedText>
+
           <ThemedText type="smallBold" style={styles.sectionTop}>
+            Google Sheet
+          </ThemedText>
+          <ThemedText type="small" themeColor="textSecondary">
+            Địa chỉ Apps Script Web App (kết thúc bằng /exec) và mã bí mật trùng với SECRET trong Apps Script. Lưu trong bộ nhớ của máy.
+          </ThemedText>
+          <ThemedText type="small" themeColor="textSecondary">
+            Địa chỉ Apps Script
+          </ThemedText>
+          <TextInput
+            value={sheetUrl}
+            onChangeText={setSheetUrl}
+            autoCorrect={false}
+            autoCapitalize="none"
+            spellCheck={false}
+            keyboardType="url"
+            placeholder="https://script.google.com/macros/s/…/exec"
+            placeholderTextColor={theme.textSecondary}
+            style={inputStyle}
+          />
+          <ThemedText type="small" themeColor="textSecondary">
+            Mã bí mật
+          </ThemedText>
+          <TextInput
+            value={sheetSecret}
+            onChangeText={setSheetSecret}
+            autoCorrect={false}
+            autoCapitalize="none"
+            spellCheck={false}
+            secureTextEntry
+            style={inputStyle}
+          />
+          <View style={styles.actions}>
+            <Pressable onPress={saveSheet} style={[styles.button, styles.primary]}>
+              <ThemedText type="smallBold" style={styles.primaryText}>
+                Lưu
+              </ThemedText>
+            </Pressable>
+            <Pressable
+              onPress={runSheetTest}
+              disabled={sheetTesting}
+              style={[styles.button, { borderColor: theme.backgroundSelected }]}>
+              <ThemedText type="smallBold">{sheetTesting ? 'Đang thử…' : 'Thử'}</ThemedText>
+            </Pressable>
+            {sheetUrl || sheetSecret ? (
+              <Pressable onPress={clearSheet} style={[styles.button, { borderColor: theme.backgroundSelected }]}>
+                <ThemedText type="smallBold" style={styles.danger}>
+                  Xóa
+                </ThemedText>
+              </Pressable>
+            ) : null}
+          </View>
+          {sheetNotice ? (
+            <ThemedText type="small" style={sheetNotice.ok ? styles.ok : styles.danger}>
+              {sheetNotice.text}
+            </ThemedText>
+          ) : null}
+
+          <ThemedText type="smallBold" style={styles.section}>
             Giọng đọc
           </ThemedText>
           <ThemedText type="small" themeColor="textSecondary">
@@ -144,7 +269,7 @@ export default function SettingsScreen() {
 
           <ThemedText type="smallBold">Gemini (đọc to ghi chú)</ThemedText>
           <ThemedText type="small" themeColor="textSecondary">
-            Key lưu trong bộ nhớ bảo mật của máy, không gửi lên server. Không có key thì nút Đọc dùng giọng máy.
+            Key lưu trong bộ nhớ bảo mật của máy và đồng bộ lên tab "Cấu hình" của Google Sheet (cần nhập Google Sheet ở trên). Không có key thì nút Đọc dùng giọng máy.
             Lấy key tại aistudio.google.com/apikey. Có thể thêm nhiều key (tối đa {MAX_KEYS}) để xoay vòng khi hết hạn mức.
           </ThemedText>
 

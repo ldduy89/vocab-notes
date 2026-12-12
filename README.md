@@ -27,3 +27,10 @@ Apps Script cần có tab **Words** và **Notes** (cột Nhóm là cột thứ 8
 - `src/hooks/`: logic dữ liệu (`use-notes`, `use-words`).
 - `src/services/`: gọi Apps Script và lưu cache.
 - `src/types/`, `src/utils/`: kiểu dữ liệu và hàm tiện ích.
+
+## Căn thời gian câu bằng faster-whisper (tuỳ chọn)
+
+Mốc đầu / cuối câu có thể lấy từ faster-whisper thay vì khoảng nghỉ (chính xác hơn khi
+audio nhanh hoặc có quãng im). Xem `align-server/README.md` để chạy dịch vụ, rồi đặt
+`ALIGN_URL` trong `src/config.ts`. Đổi `ALIGN_URL` thì các ghi chú đã đọc sẽ được căn lại
+từ audio đã lưu, không gọi Gemini lại.

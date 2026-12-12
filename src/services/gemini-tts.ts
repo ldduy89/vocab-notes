@@ -1,16 +1,19 @@
 // Gemini TTS gọi trực tiếp từ máy bằng key trong máy. Cùng cách làm với server bản web:
 // cùng model dự phòng, cùng giọng, cùng prompt theo trình độ, ghép PCM thành WAV, cache file,
 // và tính thời điểm bắt đầu từng câu để tô sáng câu đang đọc.
-import { toByteArray } from 'base64-js';
+import { fromByteArray, toByteArray } from 'base64-js';
+import { ALIGN_URL } from '@/config';
+import { alignSentences } from '@/services/align';
 import { File, Paths } from 'expo-file-system';
 
-import { getKeys, getLevel, type Level } from '@/services/gemini-settings';
+import { getKeys, getLevel, getModel, type Level } from '@/services/gemini-settings';
 import {
   computeMarks,
   detectSpeakers,
   findPauses,
   flatSentences,
   type Pause,
+  splitSentences,
 } from '@/utils/sentences';
 
 // Các model TTS thử lần lượt (giống server)
@@ -194,7 +197,114 @@ function hashOf(s: string): string {
   return (h >>> 0).toString(16);
 }
 
-export type Synth = { uri: string; cached: boolean; marks: number[] | null };
+export type Synth = { uri: string; cached: boolean; marks: number[] | null; ends: number[] | null };
+
+type CacheMeta = {
+  marks: number[] | null;
+  ends?: number[] | null;
+  src?: string;
+  pauseMarks?: number[] | null; // mốc theo khoảng nghỉ (để so sánh)
+  geminiMarks?: number[]; // mốc Gemini trả về, trước khi snap
+  geminiEnds?: number[];
+};
+
+type Pause = { a: number; b: number; dur: number };
+
+// Gửi WAV lên Gemini, nhờ đọc thời điểm bắt đầu / kết thúc của từng câu (giây, tính từ đầu audio)
+async function timeWithGemini(
+  wav: Uint8Array,
+  texts: string[],
+  keys: string[],
+  model: string,
+  dur: number,
+): Promise<{ starts: number[]; ends: number[] } | null> {
+  const list = texts.map((t, i) => `${i + 1}. ${t}`).join('\n');
+  const prompt =
+    `The audio reads the numbered sentences below, in order. For each sentence give the time in seconds, ` +
+    `measured from the start of the audio, when the speaker starts and finishes saying it. Ignore silence. ` +
+    `Reply ONLY with a JSON array of ${texts.length} objects like [{"i": 1, "start": 0.00, "end": 1.20}].\n\n${list}`;
+  try {
+    const data = await withKeys(model, keys, (key) =>
+      callGemini(model, key, {
+        contents: [
+          {
+            role: 'user',
+            parts: [{ inlineData: { mimeType: 'audio/wav', data: fromByteArray(wav) } }, { text: prompt }],
+          },
+        ],
+        generationConfig: { responseMimeType: 'application/json' },
+      }),
+    );
+    const raw = (data.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? '').join('');
+    const arr = JSON.parse(raw.replace(/^\s*```(?:json)?/i, '').replace(/```\s*$/, '').trim()) as unknown;
+    if (!Array.isArray(arr) || arr.length !== texts.length) return null;
+
+    const clamp = (x: number) => Math.max(0, Math.min(dur, x));
+    const starts: number[] = [];
+    const ends: number[] = [];
+    for (const it of arr as { start?: unknown; end?: unknown }[]) {
+      const s0 = Number(it?.start);
+      const e0 = Number(it?.end);
+      if (!Number.isFinite(s0) || !Number.isFinite(e0)) return null;
+      starts.push(clamp(s0));
+      ends.push(clamp(e0));
+    }
+    // Mốc phải theo thứ tự thời gian
+    for (let k = 1; k < starts.length; k++) if (starts[k] < starts[k - 1]) return null;
+    return { starts, ends };
+  } catch {
+    return null;
+  }
+}
+
+// Đưa mốc Gemini về khoảng lặng gần nhất (trong ±0.6s) để đầu / cuối câu sát chỗ ngắt thật
+function snapToPauses(g: { starts: number[]; ends: number[] }, pauses: Pause[]): { starts: number[]; ends: number[] } {
+  const near = (t: number, cands: number[]) => {
+    let best = t;
+    let bd = 0.6;
+    for (const c of cands) {
+      const d = Math.abs(c - t);
+      if (d <= bd) {
+        bd = d;
+        best = c;
+      }
+    }
+    return best;
+  };
+  const bStarts = pauses.map((p) => p.b);
+  const aEnds = pauses.map((p) => p.a);
+  const starts = g.starts.map((t) => near(t, bStarts));
+  const ends = g.ends.map((t) => near(t, aEnds));
+  for (let k = 0; k < starts.length; k++) {
+    if (k > 0 && starts[k] < ends[k - 1]) starts[k] = ends[k - 1];
+    if (ends[k] < starts[k]) ends[k] = starts[k];
+  }
+  return {
+    starts: starts.map((x) => Math.round(x * 1000) / 1000),
+    ends: ends.map((x) => Math.round(x * 1000) / 1000),
+  };
+}
+
+// Các câu theo đúng thứ tự hiển thị (cùng cách tách với ghi chú)
+const sentenceTexts = (content: string): string[] => content.split('\n').flatMap((l) => (l ? splitSentences(l) : []));
+
+// Nội dung có dấu tiếng Việt thì nhận diện bằng tiếng Việt, còn lại là tiếng Anh
+const languageOfNote = (content: string): string =>
+  /[ăâđêôơưạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳýỷỹ]/i.test(content) ? 'vi' : 'en';
+
+async function tryAlign(uri: string, texts: string[], lang: string): Promise<{ marks: number[]; ends: number[] } | null> {
+  if (!ALIGN_URL || !texts.length) return null;
+  try {
+    return await alignSentences(uri, texts, lang);
+  } catch {
+    return null; // dịch vụ tắt hoặc lỗi: dùng cách căn theo khoảng nghỉ
+  }
+}
+
+const writeMeta = (meta: File, data: CacheMeta): void => {
+  meta.create({ overwrite: true });
+  meta.write(JSON.stringify(data));
+};
 
 // Đọc cả ghi chú bằng Gemini. Trả về file WAV trong bộ nhớ đệm của máy và thời điểm bắt đầu từng câu.
 // Nếu đã đọc nội dung này trước đó (cùng trình độ, cùng hội thoại) thì dùng lại file cũ, không gọi Gemini.
@@ -210,16 +320,27 @@ export async function synthesizeNote(content: string): Promise<Synth> {
   const name = `tts-${hashOf(`${CACHE_VERSION}|${level}|${speakers ? speakers.join('|') : ''}|${content}`)}`;
   const file = new File(Paths.cache, `${name}.wav`);
   const meta = new File(Paths.cache, `${name}.json`);
+  const texts = sentenceTexts(content);
+  const lang = languageOfNote(content);
+
   if (file.exists) {
-    let marks: number[] | null = null;
+    let saved: CacheMeta | null = null;
     if (meta.exists) {
       try {
-        marks = (JSON.parse(await meta.text()) as { marks: number[] | null }).marks ?? null;
+        saved = JSON.parse(await meta.text()) as CacheMeta;
       } catch {
-        marks = null;
+        saved = null;
       }
     }
-    return { uri: file.uri, cached: true, marks };
+    // Mốc cũ (theo khoảng nghỉ) được căn lại bằng Whisper khi có dịch vụ, không gọi Gemini lại
+    if (saved?.src !== 'whisper') {
+      const a = await tryAlign(file.uri, texts, lang);
+      if (a) {
+        writeMeta(meta, { marks: a.marks, ends: a.ends, src: 'whisper' });
+        return { uri: file.uri, cached: true, marks: a.marks, ends: a.ends };
+      }
+    }
+    return { uri: file.uri, cached: true, marks: saved?.marks ?? null, ends: saved?.ends ?? null };
   }
 
   let lastErr: Error = new Error('không rõ lỗi');
@@ -251,10 +372,37 @@ export async function synthesizeNote(content: string): Promise<Synth> {
       const rate = pieces[pieces.length - 1].rate;
 
       file.create({ overwrite: true });
-      file.write(wavFromPcm(pcm, rate));
-      meta.create({ overwrite: true });
-      meta.write(JSON.stringify({ marks }));
-      return { uri: file.uri, cached: false, marks };
+      const wav = wavFromPcm(pcm, rate);
+      file.write(wav);
+
+      // Ưu tiên: Whisper (nếu có dịch vụ) → Gemini đọc thời điểm + snap vào khoảng lặng → khoảng nghỉ.
+      // Lưu cả mốc khoảng nghỉ và mốc Gemini để so sánh.
+      const aligned = await tryAlign(file.uri, texts, lang);
+      let result: CacheMeta;
+      if (aligned) {
+        result = { marks: aligned.marks, ends: aligned.ends, src: 'whisper', pauseMarks: marks };
+      } else {
+        const g = await timeWithGemini(wav, texts, keys, await getModel(), t0);
+        if (g) {
+          const snapped = snapToPauses(g, pauses);
+          result = {
+            marks: snapped.starts,
+            ends: snapped.ends,
+            src: 'gemini',
+            pauseMarks: marks,
+            geminiMarks: g.starts,
+            geminiEnds: g.ends,
+          };
+        } else {
+          result = { marks, ends: null, src: 'pause' };
+        }
+      }
+      writeMeta(meta, result);
+      console.log(
+        '[timing]',
+        JSON.stringify({ src: result.src, pause: result.pauseMarks, gemini: result.geminiMarks, final: result.marks }),
+      );
+      return { uri: file.uri, cached: false, marks: result.marks, ends: result.ends ?? null };
     } catch (e) {
       lastErr = e instanceof Error ? e : new Error(String(e));
     }

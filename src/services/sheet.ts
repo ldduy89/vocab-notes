@@ -1,5 +1,5 @@
 // Gọi thẳng Apps Script của Google Sheet (không qua server Node)
-import { SHEET_SCRIPT_URL, SHEET_SECRET } from '@/config';
+import { getSheetConfig, isValidSheetUrl, type SheetConfig } from '@/services/sheet-settings';
 import type { Note, Word } from '@/types/sheet';
 
 type Ok = { ok: boolean; error?: string };
@@ -17,24 +17,47 @@ type RawNote = {
   updatedAt?: number;
 };
 
-async function getJson<T>(params: Record<string, string> = {}): Promise<T & Ok> {
-  const qs = new URLSearchParams({ secret: SHEET_SECRET, ...params }).toString();
-  const res = await fetch(`${SHEET_SCRIPT_URL}?${qs}`);
+// Lấy cấu hình từ Cài đặt; chưa nhập thì báo để người dùng vào Cài đặt
+async function requireConfig(): Promise<SheetConfig> {
+  const config = await getSheetConfig();
+  if (!config.url || !config.secret) throw new Error('Chưa cấu hình Google Sheet. Vào Cài đặt để nhập địa chỉ và mã bí mật.');
+  return config;
+}
+
+async function getJson<T>(params: Record<string, string> = {}, override?: SheetConfig): Promise<T & Ok> {
+  const { url, secret } = override ?? (await requireConfig());
+  const qs = new URLSearchParams({ secret, ...params }).toString();
+  const res = await fetch(`${url}?${qs}`);
   const json = (await res.json()) as T & Ok;
   if (!json.ok) throw new Error(json.error || 'Không lấy được dữ liệu');
   return json;
 }
 
 async function postJson(body: Record<string, unknown>): Promise<Ok> {
+  const { url, secret } = await requireConfig();
   // text/plain để không bị preflight CORS khi chạy trên web; Apps Script vẫn đọc được JSON
-  const res = await fetch(SHEET_SCRIPT_URL, {
+  const res = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify({ secret: SHEET_SECRET, ...body }),
+    body: JSON.stringify({ secret, ...body }),
   });
   const json = (await res.json()) as Ok;
   if (!json.ok) throw new Error(json.error || 'Không lưu được');
   return json;
+}
+
+// Thử kết nối bằng cấu hình đang nhập (chưa cần lưu)
+export async function testSheet(config: SheetConfig): Promise<{ ok: boolean; text: string }> {
+  const url = config.url.trim();
+  const secret = config.secret.trim();
+  if (!isValidSheetUrl(url)) return { ok: false, text: 'Địa chỉ phải bắt đầu bằng https://script.google.com và kết thúc bằng /exec' };
+  if (!secret) return { ok: false, text: 'Chưa nhập mã bí mật' };
+  try {
+    const { notes = [] } = await getJson<{ notes?: unknown[] }>({ what: 'notes' }, { url, secret });
+    return { ok: true, text: `Kết nối được (${notes.length} ghi chú)` };
+  } catch (e) {
+    return { ok: false, text: e instanceof Error && e.message ? e.message : 'Không kết nối được' };
+  }
 }
 
 export async function fetchWords(): Promise<Word[]> {
@@ -75,4 +98,16 @@ export async function upsertWord(w: Word): Promise<void> {
 
 export async function removeWordRemote(id: string): Promise<void> {
   await postJson({ action: 'remove', id });
+}
+
+// Cấu hình (tab "Cấu hình"): các cặp khóa → giá trị dạng chữ
+export type RemoteConfig = Record<string, string>;
+
+export async function fetchConfig(): Promise<RemoteConfig> {
+  const { config = {} } = await getJson<{ config?: RemoteConfig }>({ what: 'config' });
+  return config;
+}
+
+export async function pushConfig(config: RemoteConfig): Promise<void> {
+  await postJson({ action: 'config-set', config });
 }

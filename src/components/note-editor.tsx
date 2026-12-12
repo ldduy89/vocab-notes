@@ -247,6 +247,7 @@ export function NoteEditor({ draft, groups, words, onSaveWord, onRemoveWord, onS
   const loopRef = useRef<number | null>(null); // dòng đang lặp (đọc trong interval)
   const loopSentRef = useRef<number | null>(null); // câu đang lặp (đọc trong interval)
   const rawMarksRef = useRef<number[] | null>(null); // mốc tự động từ audio (chưa chỉnh)
+  const rawEndsRef = useRef<number[] | null>(null); // cuối câu từ dịch vụ căn thời gian (nếu có)
   const endsRef = useRef<number[] | null>(null); // cuối mỗi câu sau khi áp mốc chỉnh (câu cuối = Infinity)
   const ovrRef = useRef<OvrMap>({});
   const levelRef = useRef<string>('B2');
@@ -337,6 +338,7 @@ export function NoteEditor({ draft, groups, words, onSaveWord, onRemoveWord, onS
     endRef.current = null;
     marksRef.current = null;
     rawMarksRef.current = null;
+    rawEndsRef.current = null;
     endsRef.current = null;
     setLoopLine(null);
     setLoopSent(null);
@@ -369,7 +371,9 @@ export function NoteEditor({ draft, groups, words, onSaveWord, onRemoveWord, onS
       return;
     }
     const m = raw.slice();
-    const e = raw.map((_, n) => (n + 1 < raw.length ? raw[n + 1] : Infinity));
+    const e = rawEndsRef.current
+      ? rawEndsRef.current.slice()
+      : raw.map((_, n) => (n + 1 < raw.length ? raw[n + 1] : Infinity));
     sentList.forEach((x, n) => {
       const o = ovrRef.current[`${x.line}-${x.part}`];
       if (!o || o.text !== x.text || n >= m.length) return;
@@ -419,13 +423,14 @@ export function NoteEditor({ draft, groups, words, onSaveWord, onRemoveWord, onS
     setTtsError(null);
     const token = tokenRef.current;
     try {
-      const { uri, marks } = await synthesizeNote(saved.content);
+      const { uri, marks, ends } = await synthesizeNote(saved.content);
       if (token !== tokenRef.current) return null; // đã chuyển chế độ / đóng trong lúc chờ
       await setAudioModeAsync({ playsInSilentMode: true });
       const p = createAudioPlayer(uri);
       p.setPlaybackRate(rateRef.current);
       playerRef.current = p;
       rawMarksRef.current = marks;
+      rawEndsRef.current = ends;
       rebuildTiming();
       setGemLoaded(true);
       startTimer(p);
