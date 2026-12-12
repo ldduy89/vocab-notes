@@ -7,6 +7,7 @@ import { alignSentences } from '@/services/align';
 import { Directory, File, Paths } from 'expo-file-system';
 
 import { getKeys, getLevel, getModel, type Level } from '@/services/gemini-settings';
+import { samplesToPcm, trimTailBurst } from '@/utils/audio';
 import {
   computeMarks,
   detectSpeakers,
@@ -18,18 +19,22 @@ import {
 
 // Các model TTS thử lần lượt (giống server)
 export const TTS_MODELS = [
-  'gemini-2.5-flash-preview-tts',
-  'gemini-2.5-pro-preview-tts',
-  'gemini-3.1-flash-tts-preview',
-  'gemini-3.8-flash-lite-tts',
   'gemini-3.8-flash-tts',
+  'gemini-3.8-flash-lite-tts',
+  'gemini-3.1-flash-tts-preview',
+  'gemini-2.5-pro-preview-tts',
+  'gemini-2.5-flash-preview-tts',
 ] as const;
+
+// Chỉ hai model này cần tách hội thoại thành từng lượt nói (mỗi lượt khai báo speaker) và nhận cách đọc qua systemInstruction;
+// các model còn lại nhận cả hội thoại thành một khối văn bản có nhãn "Tên:" kèm chỉ dẫn cách đọc ngay trong nội dung.
+const TURN_SPLIT_MODELS: readonly string[] = ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'];
 
 const VOICE = 'Kore';
 const SPEAKER_VOICES = [VOICE, 'Puck'];
 const SAMPLE_RATE = 24000;
 const CHUNK_MAX = 3000;
-const CACHE_VERSION = 'v2'; // đổi số này khi định dạng cache thay đổi
+const CACHE_VERSION = 'v3'; // đổi số này khi định dạng cache thay đổi (v3: bỏ audio cũ có chỉ dẫn bị đọc thành tiếng / đuôi rè)
 
 // Gemini hiểu chỉ dẫn dạng "Say <cách đọc>: <nội dung>"; giống LEVEL_PROMPTS trong server
 const LEVEL_PROMPTS: Record<Level, string> = {
@@ -125,6 +130,26 @@ function chunkLines(content: string, max = CHUNK_MAX): string[] {
 
 type Pcm = { bytes: Uint8Array; rate: number };
 
+// Hội thoại 2 người: tách thành từng lượt nói, mỗi lượt khai báo người nói (chỉ dùng cho TURN_SPLIT_MODELS)
+function turnParts(text: string, names: [string, string]): { text: string; speech_metadata: { speaker: string } }[] {
+  const segs: { speaker: string; text: string }[] = [];
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    const m = /^\s*([^:]+):\s*(.*)$/.exec(line);
+    const who = m ? m[1].trim() : '';
+    if (m && names.includes(who)) segs.push({ speaker: who, text: m[2].trim() });
+    else if (segs.length) segs[segs.length - 1].text += `\n${line.trim()}`;
+    else segs.push({ speaker: names[0], text: line.trim() });
+  }
+  return segs.map((g) => ({ text: g.text, speech_metadata: { speaker: g.speaker } }));
+}
+
+// Cách đọc cho model 3.8 (lấy từ LEVEL_PROMPTS, bỏ "Say " ở đầu và dấu ":" ở cuối). Model 3.8 đọc nguyên văn mọi chữ trong contents,
+// nên cách đọc không được nằm trong nội dung mà gửi qua systemInstruction.
+const styleInstruction = (level: Level): string =>
+  `Read the user's text aloud exactly as written, in this style: ${LEVEL_PROMPTS[level].replace(/^Say\s+/i, '').replace(/:\s*$/, '').trim()}. ` +
+  'Never speak these instructions or any other words that are not in the text.';
+
 async function ttsChunk(
   model: string,
   key: string,
@@ -132,9 +157,18 @@ async function ttsChunk(
   level: Level,
   speakers: [string, string] | null,
 ): Promise<Pcm> {
-  const prompt = speakers
-    ? `${LEVEL_PROMPTS[level].replace(/:\s*$/, '')}. Read this conversation between ${speakers[0]} and ${speakers[1]}:\n${text}`
-    : LEVEL_PROMPTS[level] + text;
+  const splitsTurns = TURN_SPLIT_MODELS.includes(model);
+  const contentParts = splitsTurns
+    ? speakers
+      ? turnParts(text, speakers)
+      : [{ text }]
+    : [
+        {
+          text: speakers
+            ? `${LEVEL_PROMPTS[level].replace(/:\s*$/, '')}. Read this conversation between ${speakers[0]} and ${speakers[1]}:\n${text}`
+            : LEVEL_PROMPTS[level] + text,
+        },
+      ];
   const speechConfig = speakers
     ? {
         multiSpeakerVoiceConfig: {
@@ -146,15 +180,29 @@ async function ttsChunk(
       }
     : { voiceConfig: { prebuiltVoiceConfig: { voiceName: VOICE } } };
 
-  const data = await callGemini(model, key, {
-    contents: [{ role: 'user', parts: [{ text: prompt }] }],
-    generationConfig: { responseModalities: ['AUDIO'], speechConfig },
-  });
+  const send = (withStyle: boolean) =>
+    callGemini(model, key, {
+      contents: [{ role: 'user', parts: contentParts }],
+      ...(withStyle ? { systemInstruction: { parts: [{ text: styleInstruction(level) }] } } : {}),
+      generationConfig: { responseModalities: ['AUDIO'], speechConfig },
+    });
+  let data: GeminiBody;
+  try {
+    data = await send(splitsTurns);
+  } catch (e) {
+    // Model không nhận systemInstruction (HTTP 400): gửi lại không kèm cách đọc, tránh phải đổi model chỉ vì lý do này
+    if (splitsTurns && e instanceof GeminiError && e.status === 400 && /instruction/i.test(e.message)) data = await send(false);
+    else throw e;
+  }
   const parts = data.candidates?.[0]?.content?.parts ?? [];
   const inline = parts.find((p) => p.inlineData?.data)?.inlineData;
   if (!inline?.data) throw new GeminiError(200, 'Gemini không trả về âm thanh.');
   const rate = Number(/rate=(\d+)/.exec(inline.mimeType ?? '')?.[1]) || SAMPLE_RATE;
-  return { bytes: toByteArray(inline.data), rate };
+  const rawBytes = toByteArray(inline.data);
+  // Cắt tiếng rè ở cuối đoạn (nếu có); không có nhiễu thì giữ nguyên
+  const samples = pcmSamples(rawBytes);
+  const trimmed = trimTailBurst(samples, rate);
+  return { bytes: trimmed.length < samples.length ? samplesToPcm(trimmed) : rawBytes, rate };
 }
 
 // PCM 16-bit little-endian -> mẫu có dấu
