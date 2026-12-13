@@ -4,16 +4,21 @@
   "main": "expo-router/entry",
   "dependencies": {
     "@expo/ui": "~58.1.1",
+    "@expo/vector-icons": "^15.0.2",
     "@react-native-async-storage/async-storage": "2.2.0",
     "base64-js": "^1.5.1",
     "expo": "^58.1.2",
+    "expo-audio": "~58.0.12",
     "expo-constants": "~58.0.16",
     "expo-device": "~58.0.5",
+    "expo-file-system": "~58.0.18",
     "expo-font": "~58.0.12",
     "expo-glass-effect": "~58.0.6",
     "expo-image": "~58.0.19",
     "expo-linking": "~58.0.17",
     "expo-router": "~58.0.35",
+    "expo-secure-store": "~58.0.4",
+    "expo-speech": "~58.0.4",
     "expo-splash-screen": "~58.0.15",
     "expo-status-bar": "~58.0.6",
     "expo-symbols": "~58.0.5",
@@ -42,7 +47,8 @@
     "ios": "expo run:ios",
     "web": "expo start --web",
     "lint": "expo lint",
-    "prebuild": "expo prebuild --clean"
+    "prebuild": "expo prebuild --clean",
+    "android:prebuild": "expo prebuild -p android --clean"
   },
   "private": true
 }
