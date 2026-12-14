@@ -16,6 +16,7 @@ import { readLines } from '@/services/speech';
 import { speakText, stopSpeak, translateText, type Translation } from '@/services/translate';
 import type { NoteDraft, Word } from '@/types/sheet';
 import { NO_GROUP, groupOf } from '@/utils/notes';
+import { DragItem, DragSelectText } from '@/components/drag-select-text';
 import { buildSavedMatcher, segmentLine, splitWords, wordIdOf } from '@/utils/saved-words';
 import { sentenceAt, splitSentences } from '@/utils/sentences';
 
@@ -56,10 +57,11 @@ type PlayerBarProps = {
   onRate: () => void;
   bg: string;
   text: string;
+  loop?: { start: number; end: number } | null; // vùng đang lặp, tính bằng giây
 };
 
 // Thanh điều khiển audio: dùng chung cho màn xem và hộp chỉnh câu. Có riêng phần kéo tua.
-function PlayerBar({ pos, dur, playing, rate, onToggle, onStep, onSeek, onRate, bg, text }: PlayerBarProps) {
+function PlayerBar({ pos, dur, playing, rate, onToggle, onStep, onSeek, onRate, bg, text, loop }: PlayerBarProps) {
   const [dragFrac, setDragFrac] = useState<number | null>(null);
   const barRef = useRef<View>(null);
   const geom = useRef({ left: 0, width: 0 });
@@ -95,6 +97,8 @@ function PlayerBar({ pos, dur, playing, rate, onToggle, onStep, onSeek, onRate, 
 
   const pct = dur > 0 ? Math.min(100, (pos / dur) * 100) : 0;
   const shownPct = dragFrac !== null ? dragFrac * 100 : pct;
+  const loopLeft = loop && dur > 0 ? Math.max(0, Math.min(100, (loop.start / dur) * 100)) : 0;
+  const loopWidth = loop && dur > 0 ? Math.max(0, Math.min(100, ((loop.end - loop.start) / dur) * 100)) : 0;
   const shownTime = dragFrac !== null && dur > 0 ? `${fmt(dragFrac * dur)} / ${fmt(dur)}` : `${fmt(pos)} / ${fmt(dur)}`;
 
   return (
@@ -104,6 +108,9 @@ function PlayerBar({ pos, dur, playing, rate, onToggle, onStep, onSeek, onRate, 
           <View style={[styles.seekFill, { width: `${shownPct}%` }]} />
         </View>
         <View style={[styles.thumb, { left: `${shownPct}%` }]} pointerEvents="none" />
+        {loop && loopWidth > 0 ? (
+          <View style={[styles.loopBand, { left: `${loopLeft}%`, width: `${loopWidth}%` }]} pointerEvents="none" />
+        ) : null}
       </View>
       <View style={styles.ctrlRow}>
         <Pressable onPress={() => onStep(-1)} style={styles.ctrl}>
@@ -146,8 +153,6 @@ export function NoteEditor({ draft, groups, words, onSaveWord, onRemoveWord, onS
   const [tr, setTr] = useState<string | null>(null);
   const [trRes, setTrRes] = useState<Translation | null>(null);
   const [trLoading, setTrLoading] = useState(false);
-  // Đoạn đang chọn: đã giữ một từ làm điểm bắt đầu, chạm từ cuối để dịch cả đoạn
-  const [sel, setSel] = useState<{ line: number; s: number; e: number } | null>(null);
   const trSaved = useMemo(() => (tr ? words.find((w) => w.id === wordIdOf(tr)) ?? null : null), [tr, words]);
   const closeTr = () => {
     stopSpeak();
@@ -487,12 +492,33 @@ export function NoteEditor({ draft, groups, words, onSaveWord, onRemoveWord, onS
   };
 
   // Tua theo tỉ lệ 0..1 của thanh
+  // Tua trên thanh audio. Kéo ra ngoài vùng đang lặp thì tắt lặp và phát tiếp từ điểm thả tay
   const seekFrac = (f: number) => {
     const p = playerRef.current;
     if (!p || !(p.duration > 0)) return;
     const t = Math.max(0, Math.min(1, f)) * p.duration;
+    const m = marksRef.current;
+    let region: { start: number; end: number } | null = null;
+    if (m && loopSentRef.current !== null) {
+      const s = m[loopSentRef.current];
+      if (s !== undefined) region = { start: s, end: endOf(loopSentRef.current, p.duration) };
+    } else if (m && loopRef.current !== null) {
+      region = lineRange(loopRef.current, m, p.duration);
+    }
+    const leftLoop = region !== null && (t < region.start || t > region.end);
+    if (leftLoop) {
+      loopRef.current = null;
+      loopSentRef.current = null;
+      setLoopLine(null);
+      setLoopSent(null);
+    }
     p.seekTo(t).catch(() => {});
     setGemPos(t);
+    if (leftLoop) {
+      endRef.current = null;
+      p.play();
+      setGemPlaying(true);
+    }
   };
 
   // Nút đọc cả dòng: đọc từ đầu dòng đến hết dòng rồi dừng
@@ -660,7 +686,6 @@ export function NoteEditor({ draft, groups, words, onSaveWord, onRemoveWord, onS
   // Chuyển chế độ thì đóng hộp thông tin từ
   useEffect(() => {
     setTr(null);
-    setSel(null);
   }, [mode]);
 
   // Mốc chỉnh của ghi chú theo trình độ hiện tại
@@ -750,33 +775,17 @@ export function NoteEditor({ draft, groups, words, onSaveWord, onRemoveWord, onS
   const inputStyle = [styles.input, { color: theme.text, backgroundColor: theme.backgroundElement }];
   const title = mode === 'view' ? 'Ghi chú' : isNew ? 'Ghi chú mới' : 'Sửa ghi chú';
 
-  // Chạm một từ: dịch từ đó; nếu đang chọn đoạn (cùng dòng) thì dịch cả đoạn từ điểm bắt đầu đến từ này
-  const onWord = (i: number, abs: number, len: number, text: string) => {
-    if (sel && sel.line === i) {
-      const from = Math.min(sel.s, abs);
-      const to = Math.max(sel.e, abs + len);
-      setSel(null);
-      openTranslate(lines[i].slice(from, to).trim());
-      return;
+  // Vùng đang lặp (giây): lặp dòng hoặc lặp câu
+  const loopSeg = (() => {
+    const m = marksRef.current;
+    if (!m || gemDur <= 0) return null;
+    if (loopSent !== null) {
+      const start = m[loopSent];
+      return start === undefined ? null : { start, end: endOf(loopSent, gemDur) };
     }
-    setSel(null);
-    openTranslate(text);
-  };
-
-  // Một từ chạm được: chạm để dịch, giữ để đánh dấu điểm bắt đầu đoạn
-  const wordNode = (key: string, i: number, abs: number, text: string, extra?: TextStyle): ReactNode => {
-    const picked = sel !== null && sel.line === i && sel.s === abs;
-    return (
-      <ThemedText
-        key={key}
-        type="default"
-        style={[extra, picked ? styles.picked : undefined]}
-        onPress={() => onWord(i, abs, text.length, text)}
-        onLongPress={() => setSel({ line: i, s: abs, e: abs + text.length })}>
-        {text}
-      </ThemedText>
-    );
-  };
+    if (loopLine !== null) return lineRange(loopLine, m, gemDur);
+    return null;
+  })();
 
   const curLine = (() => {
     if (gemLoaded && activeSent >= 0) {
@@ -804,41 +813,45 @@ export function NoteEditor({ draft, groups, words, onSaveWord, onRemoveWord, onS
         const empty = partsByLine[i].length === 0;
         const parts = empty ? [' '] : partsByLine[i];
         const cmp = (compareLines[i] ?? '').trim() ? compareLines[i] : null;
+        const items: DragItem[] = [];
+        if (empty) {
+          items.push({ kind: 'text', text: ' ' });
+        } else {
+          parts.forEach((part, k) => {
+            const n = base[i] + k;
+            const on = (gemLoaded && activeSent === n) || (!gemLoaded && activeLine === i);
+            const curStyle = on ? styles.cur : undefined;
+            let off = partStarts[i][k] ?? 0; // vị trí ký tự của câu trong dòng
+            for (const seg of segmentLine(part, matcher)) {
+              const segStart = off;
+              off += seg.text.length;
+              if (seg.word) {
+                items.push({ kind: 'word', abs: segStart, sent: n, text: seg.text, style: [styles.saved, curStyle ?? {}] });
+                continue;
+              }
+              let p = segStart;
+              for (const tk of splitWords(seg.text)) {
+                if (tk.word) items.push({ kind: 'word', abs: p, sent: n, text: tk.text, style: curStyle });
+                else items.push({ kind: 'text', text: tk.text, style: curStyle });
+                p += tk.text.length;
+              }
+            }
+          });
+        }
         return (
           <View key={i} style={styles.lineBlock} onLayout={(e) => {
               lineYs.current[i] = e.nativeEvent.layout.y;
               lineHs.current[i] = e.nativeEvent.layout.height;
             }}>
-            <ThemedText type="default" style={styles.text}>
-              {parts.map((part, k) => {
-                const n = base[i] + k;
-                const on = !empty && ((gemLoaded && activeSent === n) || (!gemLoaded && activeLine === i));
-                let off = partStarts[i][k] ?? 0; // vị trí ký tự của câu trong dòng
-                return (
-                  <Fragment key={k}>
-                  <ThemedText type="default" style={on ? styles.cur : undefined}>
-                    {segmentLine(part, matcher).flatMap((seg, j): ReactNode[] => {
-                      const segStart = off;
-                      off += seg.text.length;
-                      if (seg.word) return [wordNode(`s${j}`, i, segStart, seg.text, styles.saved)];
-                      const out: ReactNode[] = [];
-                      let p = segStart;
-                      for (const tk of splitWords(seg.text)) {
-                        out.push(tk.word ? wordNode(`w${j}-${p}`, i, p, tk.text) : tk.text);
-                        p += tk.text.length;
-                      }
-                      return out;
-                    })}
-                  </ThemedText>
-                  {!empty ? (
-                    <Pressable onPress={() => repeatSentence(n)} hitSlop={14} style={styles.sndBtn}>
-                      <Ionicons name="repeat" size={18} color={loopSent === n ? '#e5c07b' : '#87ceeb'} />
-                    </Pressable>
-                  ) : null}
-                  </Fragment>
-                );
-              })}
-            </ThemedText>
+            <DragSelectText
+              items={items}
+              lineText={line}
+              color={theme.text}
+              textStyle={styles.text}
+              pickedStyle={styles.picked}
+              onTranslate={openTranslate}
+              onTapSentence={(sent) => repeatSentence(sent)}
+            />
             {cmp ? (
               <ThemedText type="default" style={styles.cmp}>
                 {cmp}
@@ -972,16 +985,6 @@ export function NoteEditor({ draft, groups, words, onSaveWord, onRemoveWord, onS
               </ThemedText>
             ) : null}
 
-            {sel ? (
-              <View style={styles.selBar}>
-                <ThemedText type="small">Chạm từ cuối để dịch cả đoạn</ThemedText>
-                <Pressable onPress={() => setSel(null)} hitSlop={8}>
-                  <ThemedText type="smallBold" style={styles.link}>
-                    Hủy
-                  </ThemedText>
-                </Pressable>
-              </View>
-            ) : null}
             {renderLines()}
           </ScrollView>
 
@@ -997,6 +1000,7 @@ export function NoteEditor({ draft, groups, words, onSaveWord, onRemoveWord, onS
               onRate={() => setRateOpen(true)}
               bg={theme.backgroundElement}
               text={theme.text}
+              loop={loopSeg}
             />
           ) : null}
         </>
@@ -1172,6 +1176,7 @@ export function NoteEditor({ draft, groups, words, onSaveWord, onRemoveWord, onS
               onRate={() => setRateOpen(true)}
               bg={theme.backgroundElement}
               text={theme.text}
+              loop={loopSeg}
             />
           ) : (
             <Pressable onPress={() => loadPlayer()} style={[styles.sentBtn, styles.editLoad]}>
@@ -1310,6 +1315,8 @@ const styles = StyleSheet.create({
   seekBar: { height: 44, justifyContent: 'center' },
   seekTrack: { height: 8, borderRadius: 4, backgroundColor: LINE_COLOR, overflow: 'hidden' },
   seekFill: { height: 8, backgroundColor: '#61afef' },
+  // Vùng đang lặp: vạch vàng ngay dưới thanh tiến trình
+  loopBand: { position: 'absolute', top: 34, height: 4, borderRadius: 2, backgroundColor: '#e5c07b' },
   thumb: { position: 'absolute', top: 10, width: 24, height: 24, borderRadius: 12, marginLeft: -12, backgroundColor: '#61afef' },
   ctrlRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   ctrl: { width: 52, height: 52, borderWidth: 1, borderColor: LINE_COLOR, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
