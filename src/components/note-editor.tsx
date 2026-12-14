@@ -243,6 +243,7 @@ export function NoteEditor({ draft, groups, words, onSaveWord, onRemoveWord, onS
   const editYs = useRef<Record<number, number>>({});
   const [rate, setRate] = useState(1);
   const [rateOpen, setRateOpen] = useState(false);
+  const [lockScroll, setLockScroll] = useState(false); // khóa cuộn khi đang kéo chọn chữ
 
   const playerRef = useRef<AudioPlayer | null>(null);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -851,6 +852,7 @@ export function NoteEditor({ draft, groups, words, onSaveWord, onRemoveWord, onS
               pickedStyle={styles.picked}
               onTranslate={openTranslate}
               onTapSentence={(sent) => repeatSentence(sent)}
+              onSelectingChange={setLockScroll}
             />
             {cmp ? (
               <ThemedText type="default" style={styles.cmp}>
@@ -916,6 +918,7 @@ export function NoteEditor({ draft, groups, words, onSaveWord, onRemoveWord, onS
           <ScrollView
             ref={scrollRef}
             style={styles.flex}
+            scrollEnabled={!lockScroll}
             contentContainerStyle={styles.body}
             scrollEventThrottle={32}
             onScrollBeginDrag={() => cancelFollow(mainBox.current)}

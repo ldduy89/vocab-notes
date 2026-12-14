@@ -1,5 +1,5 @@
-import { useMemo, useRef, useState } from 'react';
-import { PanResponder, StyleSheet, Text, TextStyle, View } from 'react-native';
+import { useRef, useState } from 'react';
+import { StyleSheet, Text, TextStyle, View } from 'react-native';
 
 // sent: số thứ tự câu chứa từ này (dùng khi chạm để lặp câu)
 export type DragItem =
@@ -14,24 +14,33 @@ type Props = {
   pickedStyle: TextStyle;
   onTranslate: (text: string) => void; // kéo chọn xong
   onTapSentence: (sent: number) => void; // chạm một từ
+  onSelectingChange?: (selecting: boolean) => void; // báo cho màn hình khóa cuộn khi đang chọn chữ
 };
 
 const HOLD_MS = 200; // giữ bao lâu thì bắt đầu chọn chữ
 const SLOP = 8; // di chuyển quá mức này thì coi là cuộn, không phải chọn
 
-// Một dòng chữ: chạm một từ để dịch; giữ rồi kéo để chọn nhiều từ, thả tay thì dịch đoạn đã chọn
-export function DragSelectText({ items, lineText, color, textStyle, pickedStyle, onTranslate, onTapSentence }: Props) {
-  const containerRef = useRef<View>(null);
+// Không dùng PanResponder: nếu dòng chữ giữ quyền điều khiển cảm ứng thì màn hình không cuộn được.
+// Thay vào đó nghe sự kiện chạm thô; chỉ khi giữ đủ lâu mới khóa cuộn và bắt đầu chọn chữ.
+export function DragSelectText({
+  items,
+  lineText,
+  color,
+  textStyle,
+  pickedStyle,
+  onTranslate,
+  onTapSentence,
+  onSelectingChange,
+}: Props) {
+  const wrapRef = useRef<View>(null);
   const origin = useRef({ x: 0, y: 0 });
   const boxes = useRef<Record<number, { x: number; y: number; width: number; height: number }>>({});
   const itemsRef = useRef(items);
   itemsRef.current = items;
   const lineRef = useRef(lineText);
   lineRef.current = lineText;
-  const onTranslateRef = useRef(onTranslate);
-  onTranslateRef.current = onTranslate;
-  const onTapRef = useRef(onTapSentence);
-  onTapRef.current = onTapSentence;
+  const callbacks = useRef({ onTranslate, onTapSentence, onSelectingChange });
+  callbacks.current = { onTranslate, onTapSentence, onSelectingChange };
 
   const [range, setRange] = useState<{ a: number; b: number } | null>(null);
   const rangeRef = useRef<{ a: number; b: number } | null>(null);
@@ -39,6 +48,7 @@ export function DragSelectText({ items, lineText, color, textStyle, pickedStyle,
   const selectingRef = useRef(false);
   const movedRef = useRef(false);
   const startRef = useRef({ x: 0, y: 0 });
+  const lastRef = useRef({ x: 0, y: 0 });
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const applyRange = (r: { a: number; b: number } | null) => {
@@ -73,79 +83,84 @@ export function DragSelectText({ items, lineText, color, textStyle, pickedStyle,
     timerRef.current = null;
   };
 
-  const pan = useMemo(
-    () =>
-      PanResponder.create({
-        onStartShouldSetPanResponder: () => true,
-        onMoveShouldSetPanResponder: () => false,
-        // Đang chọn chữ thì giữ quyền kéo; chưa chọn thì nhường cho cuộn màn hình
-        onPanResponderTerminationRequest: () => !selectingRef.current,
-        onPanResponderTerminate: () => {
-          clearTimer();
-          selectingRef.current = false;
-          movedRef.current = true;
-          applyRange(null);
-        },
-        onPanResponderGrant: (e) => {
-          movedRef.current = false;
-          selectingRef.current = false;
-          startRef.current = { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY };
-          containerRef.current?.measure((_x, _y, _w, _h, px, py) => {
-            origin.current = { x: px, y: py };
-          });
-          clearTimer();
-          timerRef.current = setTimeout(() => {
-            if (movedRef.current) return;
-            const idx = hitWord(startRef.current.x, startRef.current.y);
-            if (idx < 0) return;
-            selectingRef.current = true;
-            anchorRef.current = idx;
-            applyRange({ a: idx, b: idx });
-          }, HOLD_MS);
-        },
-        onPanResponderMove: (e, g) => {
-          if (!selectingRef.current) {
-            if (Math.hypot(g.dx, g.dy) > SLOP) {
-              movedRef.current = true;
-              clearTimer();
-            }
-            return;
-          }
-          const idx = hitWord(g.moveX, g.moveY);
-          if (idx >= 0 && idx !== rangeRef.current?.b) {
-            applyRange({ a: anchorRef.current, b: idx });
-          }
-        },
-        onPanResponderRelease: () => {
-          clearTimer();
-          const r = rangeRef.current;
-          if (selectingRef.current && r) {
-            const list = itemsRef.current;
-            const lo = Math.min(r.a, r.b);
-            const hi = Math.max(r.a, r.b);
-            const first = list[lo];
-            const last = list[hi];
-            if (first?.kind === 'word' && last?.kind === 'word') {
-              const text = lineRef.current.slice(first.abs, last.abs + last.text.length).trim();
-              if (text) onTranslateRef.current(text);
-            }
-          } else if (!movedRef.current) {
-            const idx = hitWord(startRef.current.x, startRef.current.y);
-            const it = itemsRef.current[idx];
-            if (it?.kind === 'word') onTapRef.current(it.sent);
-          }
-          selectingRef.current = false;
-          applyRange(null);
-        },
-      }),
-    [],
-  );
+  const setSelecting = (on: boolean) => {
+    selectingRef.current = on;
+    callbacks.current.onSelectingChange?.(on);
+  };
+
+  const onTouchStart = (e: { nativeEvent: { pageX: number; pageY: number } }) => {
+    const { pageX, pageY } = e.nativeEvent;
+    movedRef.current = false;
+    startRef.current = { x: pageX, y: pageY };
+    lastRef.current = { x: pageX, y: pageY };
+    wrapRef.current?.measure((_x, _y, _w, _h, px, py) => {
+      origin.current = { x: px, y: py };
+    });
+    clearTimer();
+    timerRef.current = setTimeout(() => {
+      if (movedRef.current) return;
+      const idx = hitWord(startRef.current.x, startRef.current.y);
+      if (idx < 0) return;
+      anchorRef.current = idx;
+      setSelecting(true);
+      applyRange({ a: idx, b: idx });
+    }, HOLD_MS);
+  };
+
+  const onTouchMove = (e: { nativeEvent: { pageX: number; pageY: number } }) => {
+    const { pageX, pageY } = e.nativeEvent;
+    lastRef.current = { x: pageX, y: pageY };
+    if (!selectingRef.current) {
+      if (Math.hypot(pageX - startRef.current.x, pageY - startRef.current.y) > SLOP) {
+        movedRef.current = true;
+        clearTimer();
+      }
+      return;
+    }
+    const idx = hitWord(pageX, pageY);
+    if (idx >= 0 && idx !== rangeRef.current?.b) {
+      applyRange({ a: anchorRef.current, b: idx });
+    }
+  };
+
+  const finish = (cancelled: boolean) => {
+    clearTimer();
+    const wasSelecting = selectingRef.current;
+    const r = rangeRef.current;
+    if (!cancelled) {
+      if (wasSelecting && r) {
+        const list = itemsRef.current;
+        const lo = Math.min(r.a, r.b);
+        const hi = Math.max(r.a, r.b);
+        const first = list[lo];
+        const last = list[hi];
+        if (first?.kind === 'word' && last?.kind === 'word') {
+          const text = lineRef.current.slice(first.abs, last.abs + last.text.length).trim();
+          if (text) callbacks.current.onTranslate(text);
+        }
+      } else if (!movedRef.current) {
+        const idx = hitWord(startRef.current.x, startRef.current.y);
+        const it = itemsRef.current[idx];
+        if (it?.kind === 'word') callbacks.current.onTapSentence(it.sent);
+      }
+    }
+    if (wasSelecting) setSelecting(false);
+    applyRange(null);
+    movedRef.current = true; // chặn xử lý lặp khi sự kiện chạm kết thúc
+  };
 
   const lo = range ? Math.min(range.a, range.b) : -1;
   const hi = range ? Math.max(range.a, range.b) : -1;
 
   return (
-    <View ref={containerRef} collapsable={false} style={styles.wrap} {...pan.panHandlers}>
+    <View
+      ref={wrapRef}
+      collapsable={false}
+      style={styles.wrap}
+      onTouchStart={onTouchStart}
+      onTouchMove={onTouchMove}
+      onTouchEnd={() => finish(false)}
+      onTouchCancel={() => finish(true)}>
       {items.map((it, idx) => {
         const picked = idx >= lo && idx <= hi;
         return (
