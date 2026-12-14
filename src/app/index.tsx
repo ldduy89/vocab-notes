@@ -1,12 +1,12 @@
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useMemo, useState } from 'react';
-import { ActivityIndicator, Pressable, SectionList, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Pressable, SectionList, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { NoteEditor } from '@/components/note-editor';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
-import { BottomTabInset, Spacing } from '@/constants/theme';
+import { BottomTabInset } from '@/constants/theme';
 import { useNotes } from '@/hooks/use-notes';
 import { useWords } from '@/hooks/use-words';
 import type { Note, NoteDraft } from '@/types/sheet';
@@ -39,20 +39,20 @@ export default function NotesScreen() {
   );
 
   return (
-    <ThemedView style={styles.container}>
-      <SafeAreaView style={styles.safeArea}>
-        <View style={styles.header}>
+    <ThemedView className="flex-1">
+      <SafeAreaView className="w-full flex-1" style={{ paddingBottom: BottomTabInset }}>
+        <View className="flex-row items-center justify-between px-4 py-2">
           <ThemedText type="smallBold">Ghi chú</ThemedText>
-          <View style={styles.headerActions}>
-            <Pressable onPress={reload} disabled={loading} style={styles.textButton}>
+          <View className="flex-row items-center gap-2">
+            <Pressable onPress={reload} disabled={loading} className="px-2 py-1">
               <ThemedText type="small" themeColor="textSecondary">
                 {loading ? 'Đang tải…' : 'Tải lại'}
               </ThemedText>
             </Pressable>
             <Pressable
               onPress={() => setEditor({ title: '', content: '', compare: '', group: '' })}
-              style={({ pressed }) => [styles.addButton, pressed && styles.pressed]}>
-              <ThemedText type="smallBold" style={styles.addButtonText}>
+              className="rounded-lg bg-[#1976d2] px-4 py-2 active:opacity-70">
+              <ThemedText type="smallBold" className="text-white">
                 + Thêm
               </ThemedText>
             </Pressable>
@@ -60,26 +60,26 @@ export default function NotesScreen() {
         </View>
 
         {error ? (
-          <ThemedText type="small" style={styles.error}>
+          <ThemedText type="small" className="px-4 pb-2 text-[#c62828]">
             {error}
           </ThemedText>
         ) : null}
 
         <SectionList<Note, Section>
-          style={styles.list}
+          style={{ flex: 1 }}
           sections={sections}
           keyExtractor={(n) => n.id}
-          contentContainerStyle={styles.listContent}
+          contentContainerStyle={{ gap: 8, paddingHorizontal: 16, paddingBottom: 16 }}
           onRefresh={reload}
           refreshing={loading}
           stickySectionHeadersEnabled={false}
           renderSectionHeader={({ section }) =>
             hasGroups ? (
-              <Pressable onPress={() => toggleGroup(section.title)} style={styles.groupHeader}>
-                <ThemedText type="small" themeColor="textSecondary" style={styles.chevron}>
+              <Pressable onPress={() => toggleGroup(section.title)} className="mt-2 flex-row items-center gap-2 py-2">
+                <ThemedText type="small" themeColor="textSecondary" className="w-4">
                   {collapsed.includes(section.title) ? '▸' : '▾'}
                 </ThemedText>
-                <ThemedText type="smallBold" style={styles.groupName}>
+                <ThemedText type="smallBold" className="flex-1 text-[#e5c07b]">
                   {section.title || NO_GROUP}
                 </ThemedText>
                 <ThemedText type="small" themeColor="textSecondary">
@@ -90,7 +90,7 @@ export default function NotesScreen() {
           }
           renderItem={({ item }) => (
             <Pressable onPress={() => setEditor({ ...item, group: groupOf(item) })}>
-              <ThemedView type="backgroundElement" style={styles.card}>
+              <ThemedView type="backgroundElement" className="gap-0.5 rounded-lg p-4">
                 <ThemedText type="smallBold" numberOfLines={1}>
                   {item.title}
                 </ThemedText>
@@ -102,9 +102,9 @@ export default function NotesScreen() {
           )}
           ListEmptyComponent={
             loading ? (
-              <ActivityIndicator style={styles.footer} />
+              <ActivityIndicator className="py-4" />
             ) : (
-              <ThemedText type="small" themeColor="textSecondary" style={styles.empty}>
+              <ThemedText type="small" themeColor="textSecondary" className="mt-6 px-4 text-center">
                 Chưa có ghi chú. Bấm “+ Thêm” để tạo.
               </ThemedText>
             )
@@ -127,40 +127,3 @@ export default function NotesScreen() {
     </ThemedView>
   );
 }
-
-const styles = StyleSheet.create({
-  container: { flex: 1 },
-  safeArea: { flex: 1, width: '100%', paddingBottom: BottomTabInset },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: Spacing.three,
-    paddingVertical: Spacing.two,
-  },
-  headerActions: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
-  textButton: { paddingVertical: Spacing.one, paddingHorizontal: Spacing.two },
-  addButton: {
-    backgroundColor: '#1976d2',
-    paddingVertical: Spacing.two,
-    paddingHorizontal: Spacing.three,
-    borderRadius: Spacing.two,
-  },
-  addButtonText: { color: '#ffffff' },
-  pressed: { opacity: 0.7 },
-  error: { color: '#c62828', paddingHorizontal: Spacing.three, paddingBottom: Spacing.two },
-  list: { flex: 1 },
-  listContent: { gap: Spacing.two, paddingHorizontal: Spacing.three, paddingBottom: Spacing.three },
-  groupHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: Spacing.two,
-    paddingVertical: Spacing.two,
-    marginTop: Spacing.two,
-  },
-  chevron: { width: Spacing.three },
-  groupName: { flex: 1, color: '#e5c07b' },
-  card: { padding: Spacing.three, borderRadius: Spacing.two, gap: Spacing.half },
-  footer: { paddingVertical: Spacing.three },
-  empty: { textAlign: 'center', marginTop: Spacing.four, paddingHorizontal: Spacing.three },
-});

@@ -1,11 +1,11 @@
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
+import { Alert, Pressable, ScrollView, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
-import { BottomTabInset, Spacing } from '@/constants/theme';
+import { BottomTabInset } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import {
   DEFAULT_MODEL,
@@ -180,15 +180,15 @@ export default function SettingsScreen() {
       },
     ]);
 
-  const inputStyle = [styles.input, { color: theme.text, backgroundColor: theme.backgroundElement }];
+  const inputStyle = { color: theme.text, backgroundColor: theme.backgroundElement };
 
   return (
-    <ThemedView style={styles.container}>
-      <SafeAreaView style={styles.safeArea}>
-        <ScrollView contentContainerStyle={styles.body}>
+    <ThemedView className="flex-1">
+      <SafeAreaView className="w-full flex-1" style={{ paddingBottom: BottomTabInset }}>
+        <ScrollView contentContainerClassName="gap-2 p-4 pb-16">
           <ThemedText type="subtitle">Cài đặt</ThemedText>
 
-          <ThemedText type="smallBold" style={styles.sectionTop}>
+          <ThemedText type="smallBold" className="mt-2">
             Google Sheet
           </ThemedText>
           <ThemedText type="small" themeColor="textSecondary">
@@ -206,6 +206,7 @@ export default function SettingsScreen() {
             keyboardType="url"
             placeholder="https://script.google.com/macros/s/…/exec"
             placeholderTextColor={theme.textSecondary}
+            className="rounded-lg px-4 py-2 text-[15px]"
             style={inputStyle}
           />
           <ThemedText type="small" themeColor="textSecondary">
@@ -218,54 +219,58 @@ export default function SettingsScreen() {
             autoCapitalize="none"
             spellCheck={false}
             secureTextEntry
+            className="rounded-lg px-4 py-2 text-[15px]"
             style={inputStyle}
           />
-          <View style={styles.actions}>
-            <Pressable onPress={saveSheet} style={[styles.button, styles.primary]}>
-              <ThemedText type="smallBold" style={styles.primaryText}>
+          <View className="mt-2 flex-row flex-wrap gap-2">
+            <Pressable onPress={saveSheet} className="rounded-lg border border-[#1976d2] bg-[#1976d2] px-4 py-2 active:opacity-70">
+              <ThemedText type="smallBold" className="text-white">
                 Lưu
               </ThemedText>
             </Pressable>
             <Pressable
               onPress={runSheetTest}
               disabled={sheetTesting}
-              style={[styles.button, { borderColor: theme.backgroundSelected }]}>
+              className="rounded-lg border px-4 py-2 active:opacity-70"
+              style={{ borderColor: theme.backgroundSelected }}>
               <ThemedText type="smallBold">{sheetTesting ? 'Đang thử…' : 'Thử'}</ThemedText>
             </Pressable>
             {sheetUrl || sheetSecret ? (
-              <Pressable onPress={clearSheet} style={[styles.button, { borderColor: theme.backgroundSelected }]}>
-                <ThemedText type="smallBold" style={styles.danger}>
+              <Pressable
+                onPress={clearSheet}
+                className="rounded-lg border px-4 py-2 active:opacity-70"
+                style={{ borderColor: theme.backgroundSelected }}>
+                <ThemedText type="smallBold" className="text-[#c62828]">
                   Xóa
                 </ThemedText>
               </Pressable>
             ) : null}
           </View>
           {sheetNotice ? (
-            <ThemedText type="small" style={sheetNotice.ok ? styles.ok : styles.danger}>
+            <ThemedText type="small" className={sheetNotice.ok ? 'text-[#2e7d32]' : 'text-[#c62828]'}>
               {sheetNotice.text}
             </ThemedText>
           ) : null}
 
-          <ThemedText type="smallBold" style={styles.section}>
+          <ThemedText type="smallBold" className="mt-6">
             Giọng đọc
           </ThemedText>
           <ThemedText type="small" themeColor="textSecondary">
             Trình độ nghe quyết định tốc độ đọc. Áp dụng cho lần đọc tiếp theo.
           </ThemedText>
-          <View style={styles.chips}>
+          <View className="flex-row flex-wrap gap-2">
             {LEVELS.map((l) => {
               const on = level === l;
               return (
                 <Pressable
                   key={l}
                   onPress={() => pickLevel(l)}
-                  style={[styles.chip, { borderColor: '#61afef' }, on && { backgroundColor: '#61afef' }]}>
+                  className={`rounded-2xl border border-[#61afef] px-4 py-1 ${on ? 'bg-[#61afef]' : ''}`}>
                   <ThemedText type="small">{l}</ThemedText>
                 </Pressable>
               );
             })}
           </View>
-
 
           <ThemedText type="smallBold">Gemini (đọc to ghi chú)</ThemedText>
           <ThemedText type="small" themeColor="textSecondary">
@@ -274,12 +279,15 @@ export default function SettingsScreen() {
           </ThemedText>
 
           {keys.map((k, i) => (
-            <View key={`${i}-${keyHint(k)}`} style={[styles.row, { backgroundColor: theme.backgroundElement }]}>
+            <View
+              key={`${i}-${keyHint(k)}`}
+              className="flex-row items-center justify-between rounded-lg px-4 py-2"
+              style={{ backgroundColor: theme.backgroundElement }}>
               <ThemedText type="small">
                 #{i + 1} …{keyHint(k)}
               </ThemedText>
               <Pressable onPress={() => removeAt(i)} hitSlop={8}>
-                <ThemedText type="small" style={styles.danger}>
+                <ThemedText type="small" className="text-[#c62828]">
                   Xóa
                 </ThemedText>
               </Pressable>
@@ -298,7 +306,8 @@ export default function SettingsScreen() {
             spellCheck={false}
             placeholder="AIza…"
             placeholderTextColor={theme.textSecondary}
-            style={[...inputStyle, styles.area]}
+            className="min-h-[90px] rounded-lg px-4 py-2 text-[15px]"
+            style={[inputStyle, { textAlignVertical: 'top' }]}
           />
 
           <ThemedText type="small" themeColor="textSecondary">
@@ -309,21 +318,29 @@ export default function SettingsScreen() {
             onChangeText={setModelText}
             autoCorrect={false}
             autoCapitalize="none"
+            className="rounded-lg px-4 py-2 text-[15px]"
             style={inputStyle}
           />
 
-          <View style={styles.actions}>
-            <Pressable onPress={save} style={[styles.button, styles.primary]}>
-              <ThemedText type="smallBold" style={styles.primaryText}>
+          <View className="mt-2 flex-row flex-wrap gap-2">
+            <Pressable onPress={save} className="rounded-lg border border-[#1976d2] bg-[#1976d2] px-4 py-2 active:opacity-70">
+              <ThemedText type="smallBold" className="text-white">
                 Lưu
               </ThemedText>
             </Pressable>
-            <Pressable onPress={runTest} disabled={testing} style={[styles.button, { borderColor: theme.backgroundSelected }]}>
+            <Pressable
+              onPress={runTest}
+              disabled={testing}
+              className="rounded-lg border px-4 py-2 active:opacity-70"
+              style={{ borderColor: theme.backgroundSelected }}>
               <ThemedText type="smallBold">{testing ? 'Đang thử…' : 'Thử'}</ThemedText>
             </Pressable>
             {keys.length > 0 ? (
-              <Pressable onPress={clearAll} style={[styles.button, { borderColor: theme.backgroundSelected }]}>
-                <ThemedText type="smallBold" style={styles.danger}>
+              <Pressable
+                onPress={clearAll}
+                className="rounded-lg border px-4 py-2 active:opacity-70"
+                style={{ borderColor: theme.backgroundSelected }}>
+                <ThemedText type="smallBold" className="text-[#c62828]">
                   Xóa tất cả
                 </ThemedText>
               </Pressable>
@@ -331,44 +348,17 @@ export default function SettingsScreen() {
           </View>
 
           {notice ? (
-            <ThemedText type="small" style={notice.ok ? styles.ok : styles.danger}>
+            <ThemedText type="small" className={notice.ok ? 'text-[#2e7d32]' : 'text-[#c62828]'}>
               {notice.text}
             </ThemedText>
           ) : null}
           {tests.map((t, i) => (
-            <ThemedText key={i} type="small" style={t.ok ? styles.ok : styles.danger}>
+            <ThemedText key={i} type="small" className={t.ok ? 'text-[#2e7d32]' : 'text-[#c62828]'}>
               …{t.hint}: {t.text}
             </ThemedText>
           ))}
-
         </ScrollView>
       </SafeAreaView>
     </ThemedView>
   );
 }
-
-const styles = StyleSheet.create({
-  container: { flex: 1 },
-  safeArea: { flex: 1, width: '100%', paddingBottom: BottomTabInset },
-  body: { padding: Spacing.three, gap: Spacing.two, paddingBottom: Spacing.six },
-  section: { marginTop: Spacing.four },
-  sectionTop: { marginTop: Spacing.two },
-  row: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingHorizontal: Spacing.three,
-    paddingVertical: Spacing.two,
-    borderRadius: Spacing.two,
-  },
-  input: { borderRadius: Spacing.two, paddingHorizontal: Spacing.three, paddingVertical: Spacing.two, fontSize: 15 },
-  area: { minHeight: 90, textAlignVertical: 'top' },
-  actions: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two, marginTop: Spacing.two },
-  button: { borderWidth: 1, borderRadius: Spacing.two, paddingHorizontal: Spacing.three, paddingVertical: Spacing.two },
-  primary: { backgroundColor: '#1976d2', borderColor: '#1976d2' },
-  primaryText: { color: '#ffffff' },
-  danger: { color: '#c62828' },
-  ok: { color: '#2e7d32' },
-  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two },
-  chip: { borderWidth: 1, borderRadius: Spacing.three, paddingHorizontal: Spacing.three, paddingVertical: Spacing.one },
-});

@@ -1210,13 +1210,18 @@ export function NoteEditor({ draft, groups, words, onSaveWord, onRemoveWord, onS
             </View>
 
             <View style={styles.trSource}>
-              <ThemedText type="subtitle" style={styles.flex}>
+              <ThemedText type="subtitle" style={[styles.flex, { fontSize: 24, lineHeight: 32 }]}>
                 {tr}
               </ThemedText>
               <Pressable onPress={() => speakText(tr ?? '')} hitSlop={8}>
                 <Ionicons name="volume-high" size={24} color="#1976d2" />
               </Pressable>
             </View>
+            {trRes && trRes.ok && trRes.ipa ? (
+              <ThemedText type="default" themeColor="textSecondary">
+                /{trRes.ipa}/
+              </ThemedText>
+            ) : null}
 
             <View style={styles.trBody}>
               {trSaved ? (
@@ -1311,8 +1316,8 @@ const styles = StyleSheet.create({
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: LINE_COLOR,
     paddingHorizontal: Spacing.three,
-    paddingVertical: Spacing.three,
-    gap: Spacing.three,
+    paddingVertical: Spacing.two,
+    gap: Spacing.one,
   },
   seekRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
   seekBar: { height: 44, justifyContent: 'center' },

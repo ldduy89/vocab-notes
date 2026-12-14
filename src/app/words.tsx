@@ -1,11 +1,11 @@
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useMemo, useState } from 'react';
-import { FlatList, Modal, Pressable, StyleSheet, TextInput, View } from 'react-native';
+import { FlatList, Modal, Pressable, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
-import { BottomTabInset, Spacing } from '@/constants/theme';
+import { BottomTabInset } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import { useWords } from '@/hooks/use-words';
 import type { Word } from '@/types/sheet';
@@ -30,9 +30,9 @@ export default function WordsScreen() {
   }, [words, query]);
 
   return (
-    <ThemedView style={styles.container}>
-      <SafeAreaView style={styles.safeArea}>
-        <View style={styles.top}>
+    <ThemedView className="flex-1">
+      <SafeAreaView className="w-full flex-1" style={{ paddingBottom: BottomTabInset }}>
+        <View className="gap-2 px-4 py-2">
           <ThemedText type="smallBold">Từ vựng</ThemedText>
           <TextInput
             value={query}
@@ -41,7 +41,8 @@ export default function WordsScreen() {
             placeholderTextColor={theme.textSecondary}
             autoCorrect={false}
             autoCapitalize="none"
-            style={[styles.search, { color: theme.text, backgroundColor: theme.backgroundElement }]}
+            className="rounded-lg px-4 py-2 text-[15px]"
+            style={{ color: theme.text, backgroundColor: theme.backgroundElement }}
           />
           <ThemedText type="small" themeColor="textSecondary">
             {filtered.length} từ
@@ -49,26 +50,26 @@ export default function WordsScreen() {
         </View>
 
         {error ? (
-          <ThemedText type="small" style={styles.error}>
+          <ThemedText type="small" className="px-4 pb-2 text-[#c62828]">
             {error}
           </ThemedText>
         ) : null}
 
         <FlatList<Word>
-          style={styles.list}
+          style={{ flex: 1 }}
           data={filtered}
           keyExtractor={(w) => w.id}
-          contentContainerStyle={styles.listContent}
+          contentContainerStyle={{ gap: 8, paddingHorizontal: 16, paddingBottom: 16 }}
           onRefresh={reload}
           refreshing={loading}
           ListEmptyComponent={
-            <ThemedText type="small" themeColor="textSecondary" style={styles.empty}>
+            <ThemedText type="small" themeColor="textSecondary" className="mt-6">
               {loading ? 'Đang tải…' : 'Chưa có từ nào.'}
             </ThemedText>
           }
           renderItem={({ item }) => (
             <Pressable onPress={() => setPicked(item)}>
-              <ThemedView type="backgroundElement" style={styles.card}>
+              <ThemedView type="backgroundElement" className="gap-0.5 rounded-lg p-4">
                 <ThemedText type="smallBold">{item.src}</ThemedText>
                 <ThemedText type="small" themeColor="textSecondary" numberOfLines={1}>
                   {item.meaning}
@@ -80,9 +81,9 @@ export default function WordsScreen() {
       </SafeAreaView>
 
       <Modal visible={!!picked} transparent animationType="fade" onRequestClose={() => setPicked(null)}>
-        <Pressable style={styles.backdrop} onPress={() => setPicked(null)}>
+        <Pressable className="flex-1 justify-center bg-black/50 p-4" onPress={() => setPicked(null)}>
           <Pressable>
-            <ThemedView type="backgroundElement" style={styles.modal}>
+            <ThemedView type="backgroundElement" className="gap-2 rounded-2xl p-4">
               {picked ? (
                 <>
                   <ThemedText type="subtitle">{picked.src}</ThemedText>
@@ -99,8 +100,8 @@ export default function WordsScreen() {
                   ) : null}
                 </>
               ) : null}
-              <Pressable onPress={() => setPicked(null)} style={styles.close}>
-                <ThemedText type="smallBold" style={styles.closeText}>
+              <Pressable onPress={() => setPicked(null)} className="mt-2 self-end px-4 py-2">
+                <ThemedText type="smallBold" className="text-[#1976d2]">
                   Đóng
                 </ThemedText>
               </Pressable>
@@ -111,19 +112,3 @@ export default function WordsScreen() {
     </ThemedView>
   );
 }
-
-const styles = StyleSheet.create({
-  container: { flex: 1 },
-  safeArea: { flex: 1, width: '100%', paddingBottom: BottomTabInset },
-  top: { paddingHorizontal: Spacing.three, paddingVertical: Spacing.two, gap: Spacing.two },
-  search: { borderRadius: Spacing.two, paddingHorizontal: Spacing.three, paddingVertical: Spacing.two, fontSize: 15 },
-  error: { color: '#c62828', paddingHorizontal: Spacing.three, paddingBottom: Spacing.two },
-  list: { flex: 1 },
-  listContent: { gap: Spacing.two, paddingHorizontal: Spacing.three, paddingBottom: Spacing.three },
-  card: { padding: Spacing.three, borderRadius: Spacing.two, gap: Spacing.half },
-  empty: { textAlign: 'center', marginTop: Spacing.four },
-  backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'center', padding: Spacing.three },
-  modal: { borderRadius: Spacing.three, padding: Spacing.three, gap: Spacing.two },
-  close: { alignSelf: 'flex-end', paddingVertical: Spacing.two, paddingHorizontal: Spacing.three, marginTop: Spacing.two },
-  closeText: { color: '#1976d2' },
-});

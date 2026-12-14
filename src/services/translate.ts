@@ -11,7 +11,7 @@ export const TARGET_LANG = 'vi';
 
 export type DictGroup = { pos: string; terms: string[] };
 export type Translation =
-  | { ok: true; text: string; from: string; to: string; dict: DictGroup[] }
+  | { ok: true; text: string; from: string; to: string; dict: DictGroup[]; ipa?: string }
   | { ok: false; error: string };
 
 const cache = new Map<string, Translation>();
@@ -25,13 +25,17 @@ async function translateWithGemini(text: string, target: string): Promise<Transl
   if (!keys.length) throw new Error('no-key');
   const model = await getModel();
   const single = !/\s/.test(text.trim()) && text.trim().length <= 40;
+  const lang = LANG_NAME[target] ?? target;
+  const shape =
+    '{"from": "<source language code>", "text": "<translation>", ' +
+    '"ipa": "<IPA transcription of the source text, without slashes>", ' +
+    `"dict": [{"pos": "<part of speech in ${lang}>", "terms": ["<meaning>", ...]}]}`;
   const prompt =
-    `Translate the text below into ${LANG_NAME[target] ?? target}. ` +
-    `Reply ONLY with JSON of this shape: {"from": "<source language code>", "text": "<translation>", ` +
-    `"dict": [{"pos": "<part of speech in ${LANG_NAME[target] ?? target}>", "terms": ["<meaning>", ...]}]}. ` +
+    `Translate the text below into ${lang}. ` +
+    `Reply ONLY with JSON of this shape: ${shape}. ` +
     (single
-      ? 'The text is a single word: list its common meanings grouped by part of speech in dict.'
-      : 'The text is not a single word: set dict to [].') +
+      ? 'The text is a single word: give its IPA (American English) in ipa, and list its common meanings grouped by part of speech in dict.'
+      : 'The text is not a single word: give the IPA (American English) of the whole text in ipa, word by word, keeping the same word order and keeping every punctuation mark (, . ? ! ; :) from the text at the same position; set dict to [].') +
     `\n\nText:\n${text.slice(0, 5000)}`;
 
   const data = await withKeys(model, keys, (key) =>
@@ -44,13 +48,18 @@ async function translateWithGemini(text: string, target: string): Promise<Transl
   const j = JSON.parse(raw.replace(/^\s*```(?:json)?/i, '').replace(/```\s*$/, '').trim()) as {
     from?: string;
     text?: string;
+    ipa?: string;
     dict?: { pos?: string; terms?: string[] }[];
   };
   if (!j.text) throw new Error('empty');
   const dict: DictGroup[] = (j.dict ?? []).flatMap((g) =>
     g.pos && Array.isArray(g.terms) && g.terms.length ? [{ pos: String(g.pos), terms: g.terms.map(String) }] : [],
   );
-  return { ok: true, text: j.text, from: j.from || 'auto', to: target, dict };
+    let ipa = typeof j.ipa === 'string' ? j.ipa.replace(/[\/\[\]]/g, '').trim() : '';
+  // Đảm bảo dấu câu cuối của văn bản gốc luôn có trong phiên âm
+  const endMark = text.trim().match(/[.!?;:]+$/)?.[0];
+  if (ipa && endMark && !/[.!?;:]$/.test(ipa)) ipa += endMark;
+  return { ok: true, text: j.text, from: j.from || 'auto', to: target, dict, ...(ipa ? { ipa } : {}) };
 }
 
 // Google Translate trực tiếp (dự phòng, dễ bị giới hạn khi dùng nhiều)
