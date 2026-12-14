@@ -42,6 +42,14 @@ const LINE_COLOR = '#3e4451';
 const SCROLL_MS = 700;
 
 const fmt = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}`;
+// Hiển thị mốc câu dạng 00:00.000 (phút:giây.mili giây)
+const fmtMs = (sec: number) => {
+  const ms = Math.max(0, Math.round(sec * 1000));
+  const m = Math.floor(ms / 60000);
+  const s = Math.floor((ms % 60000) / 1000);
+  const r = ms % 1000;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(r).padStart(3, '0')}`;
+};
 
 // Ghi chú cũ mở ở chế độ xem (giống trang web), bấm "Sửa" để chỉnh.
 // Ghi chú mới mở thẳng ở chế độ sửa.
@@ -1141,7 +1149,17 @@ export function NoteEditor({ draft, groups, words, onSaveWord, onRemoveWord, onS
                           {text}
                         </ThemedText>
                         <ThemedText type="small" themeColor="textSecondary">
-                          {s0 !== undefined ? fmt(s0) : '—'} → {e0 !== undefined && Number.isFinite(e0) ? fmt(e0) : '—'}
+                          <ThemedText
+                            type="small"
+                            style={ovr[`${li}-${k}`]?.start !== undefined ? { color: '#e5c07b' } : undefined}>
+                            {s0 !== undefined ? fmtMs(s0) : '—'}
+                          </ThemedText>
+                          {' → '}
+                          <ThemedText
+                            type="small"
+                            style={ovr[`${li}-${k}`]?.end !== undefined ? { color: '#e5c07b' } : undefined}>
+                            {e0 !== undefined && Number.isFinite(e0) ? fmtMs(e0) : '—'}
+                          </ThemedText>
                           {edited ? '  · đã chỉnh' : ''}
                         </ThemedText>
                         <View style={styles.sentActions}>
