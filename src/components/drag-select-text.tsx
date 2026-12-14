@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { StyleSheet, Text, TextStyle, View } from 'react-native';
+import { Text, TextStyle, View } from 'react-native';
 
 // sent: số thứ tự câu chứa từ này (dùng khi chạm để lặp câu)
 export type DragItem =
@@ -156,7 +156,7 @@ export function DragSelectText({
     <View
       ref={wrapRef}
       collapsable={false}
-      style={styles.wrap}
+      className="flex-row flex-wrap items-start"
       onTouchStart={onTouchStart}
       onTouchMove={onTouchMove}
       onTouchEnd={() => finish(false)}
@@ -177,7 +177,3 @@ export function DragSelectText({
     </View>
   );
 }
-
-const styles = StyleSheet.create({
-  wrap: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-start' },
-});
