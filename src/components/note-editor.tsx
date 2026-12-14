@@ -934,7 +934,8 @@ export function NoteEditor({ draft, groups, words, onSaveWord, onRemoveWord, onS
                 {gemLoaded ? (
                   <Pressable
                     onPress={releasePlayer}
-                    style={({ pressed }) => [styles.playButton, pressed && styles.pressed]}>
+                    className="active:opacity-70"
+                    style={[styles.playButton]}>
                     <View style={styles.row}>
                       <Ionicons name="stop" size={18} color="#1976d2" />
                       <ThemedText type="smallBold" style={styles.link}>
@@ -947,7 +948,8 @@ export function NoteEditor({ draft, groups, words, onSaveWord, onRemoveWord, onS
                 <Pressable
                   onPress={togglePlay}
                   disabled={ttsBusy}
-                  style={({ pressed }) => [styles.playButton, pressed && styles.pressed, ttsBusy && styles.disabled]}>
+                  className="active:opacity-70"
+                    style={[styles.playButton, ttsBusy && styles.disabled]}>
                   <View style={styles.row}>
                     <Ionicons name={ttsBusy ? 'hourglass-outline' : 'play'} size={18} color="#1976d2" />
                     <ThemedText type="smallBold" style={styles.link}>
@@ -958,7 +960,8 @@ export function NoteEditor({ draft, groups, words, onSaveWord, onRemoveWord, onS
               ) : (
                 <Pressable
                   onPress={devPlaying ? stopDevice : startDevice}
-                  style={({ pressed }) => [styles.playButton, pressed && styles.pressed]}>
+                  className="active:opacity-70"
+                    style={[styles.playButton]}>
                   <View style={styles.row}>
                     <Ionicons name={devPlaying ? 'stop' : 'play'} size={18} color="#1976d2" />
                     <ThemedText type="smallBold" style={styles.link}>
@@ -971,7 +974,8 @@ export function NoteEditor({ draft, groups, words, onSaveWord, onRemoveWord, onS
                 {hasKeys ? (
                   <Pressable
                     onPress={() => setEditOpen(true)}
-                    style={({ pressed }) => [styles.playButton, pressed && styles.pressed]}>
+                    className="active:opacity-70"
+                    style={[styles.playButton]}>
                     <View style={styles.row}>
                       <Ionicons name="options-outline" size={18} color="#1976d2" />
                       <ThemedText type="smallBold" style={styles.link}>
@@ -1269,11 +1273,16 @@ export function NoteEditor({ draft, groups, words, onSaveWord, onRemoveWord, onS
                     applyRate(r);
                     setRateOpen(false);
                   }}
-                  style={({ pressed }) => [styles.rateRow, on && { backgroundColor: theme.backgroundSelected }, pressed && styles.pressed]}>
+                  className="active:opacity-70"
+                  style={[
+                    styles.rateRow,
+                    { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+                    on && { backgroundColor: theme.backgroundSelected },
+                  ]}>
                   <ThemedText type="default">{r}×</ThemedText>
-                  {on ? (
-                    <Ionicons name="checkmark" size={20} color="#e5c07b" />
-                  ) : null}
+                  <View style={{ width: 20, alignItems: 'center' }}>
+                    {on ? <Ionicons name="checkmark" size={20} color="#e5c07b" /> : null}
+                  </View>
                 </Pressable>
               );
             })}
