@@ -589,6 +589,59 @@ export function NoteEditor({ draft, groups, words, onSaveWord, onRemoveWord, onS
     setGemPlaying(true);
   };
 
+  // Phát từ đầu câu n đến hết (không lặp, không dừng ở cuối câu)
+  const playFrom = async (n: number) => {
+    const p = await loadPlayer();
+    const m = marksRef.current;
+    if (!p || !m || n >= m.length) return;
+    loopRef.current = null;
+    loopSentRef.current = null;
+    setLoopLine(null);
+    setLoopSent(null);
+    endRef.current = null;
+    await p.seekTo(m[n]).catch(() => {});
+    p.play();
+    setGemPlaying(true);
+  };
+
+  // Chạm một từ: 1 lần = phát từ câu đó; nhấp đúp = bật/tắt lặp câu đó.
+  // Đang lặp câu n mà chạm 1 lần vào câu n thì phát lại từ đầu câu, vẫn giữ lặp.
+  const tapRef = useRef<{ n: number; t: number } | null>(null);
+  const tapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const DOUBLE_TAP_MS = 250;
+
+  const onSentenceTap = (n: number) => {
+    const now = Date.now();
+    const last = tapRef.current;
+    if (last && last.n === n && now - last.t < DOUBLE_TAP_MS) {
+      // nhấp đúp: bật lặp câu, hoặc tắt lặp nếu đang lặp đúng câu này
+      if (tapTimerRef.current) clearTimeout(tapTimerRef.current);
+      tapTimerRef.current = null;
+      tapRef.current = null;
+      void repeatSentence(n);
+      return;
+    }
+    tapRef.current = { n, t: now };
+    if (tapTimerRef.current) clearTimeout(tapTimerRef.current);
+    tapTimerRef.current = setTimeout(() => {
+      tapTimerRef.current = null;
+      tapRef.current = null;
+      if (loopSentRef.current === n) {
+        // đang lặp đúng câu này: phát lại từ đầu câu, giữ trạng thái lặp
+        void (async () => {
+          const p = await loadPlayer();
+          const m = marksRef.current;
+          if (!p || !m || n >= m.length) return;
+          await p.seekTo(m[n]).catch(() => {});
+          p.play();
+          setGemPlaying(true);
+        })();
+      } else {
+        void playFrom(n);
+      }
+    }, DOUBLE_TAP_MS);
+  };
+
   // Nghe một câu từ đầu đến cuối câu đó
   const playSentence = async (n: number) => {
     const p = await loadPlayer();
@@ -859,7 +912,7 @@ export function NoteEditor({ draft, groups, words, onSaveWord, onRemoveWord, onS
               textStyle={styles.text}
               pickedStyle={styles.picked}
               onTranslate={openTranslate}
-              onTapSentence={(sent) => repeatSentence(sent)}
+              onTapSentence={(sent) => onSentenceTap(sent)}
               onSelectingChange={setLockScroll}
             />
             {cmp ? (
