@@ -238,6 +238,7 @@ export function NoteEditor({ draft, groups, words, onSaveWord, onRemoveWord, onS
   // Gemini: một file audio cho cả ghi chú
   const [ttsBusy, setTtsBusy] = useState(false);
   const [ttsError, setTtsError] = useState<string | null>(null);
+  const [timingBusy, setTimingBusy] = useState(false); // đang tính mốc chính xác ở nền
   const [gemLoaded, setGemLoaded] = useState(false);
   const [gemPlaying, setGemPlaying] = useState(false);
   const [gemPos, setGemPos] = useState(0);
@@ -304,15 +305,33 @@ export function NoteEditor({ draft, groups, words, onSaveWord, onRemoveWord, onS
     };
     box.raf = requestAnimationFrame(step);
   };
-  // Màn hình chỉnh câu: nút Back đóng màn hình; tự cuộn theo câu đang đọc
-  useEffect(() => {
-    if (!editOpen) return;
-    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+  // Nút Back (Android) và vuốt cạnh: đóng lớp đang mở trước (chỉnh câu, menu tốc độ, popup dịch),
+  // rồi tới chế độ sửa, cuối cùng mới thoát ghi chú về danh sách. Luôn trả true để không thoát app.
+  const backRef = useRef<() => boolean>(() => false);
+  backRef.current = () => {
+    if (editOpen) {
       setEditOpen(false);
       return true;
-    });
+    }
+    if (rateOpen) {
+      setRateOpen(false);
+      return true;
+    }
+    if (tr !== null) {
+      setTr(null);
+      return true;
+    }
+    if (mode === 'edit') {
+      cancelEdit();
+      return true;
+    }
+    onClose();
+    return true;
+  };
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => backRef.current());
     return () => sub.remove();
-  }, [editOpen]);
+  }, []);
   useEffect(() => {
     if (!editOpen || activeSent < 0) return;
     const y = editYs.current[activeSent];
@@ -357,6 +376,7 @@ export function NoteEditor({ draft, groups, words, onSaveWord, onRemoveWord, onS
     setLoopLine(null);
     setLoopSent(null);
     setGemLoaded(false);
+    setTimingBusy(false);
     setGemPlaying(false);
     setGemPos(0);
     setGemDur(0);
@@ -437,7 +457,18 @@ export function NoteEditor({ draft, groups, words, onSaveWord, onRemoveWord, onS
     setTtsError(null);
     const token = tokenRef.current;
     try {
-      const { uri, marks, ends } = await synthesizeNote(saved.content, saved.id ?? 'new');
+      const synth = await synthesizeNote(saved.content, saved.id ?? 'new', (r) => {
+        // Mốc chính xác về sau: cập nhật lại nếu vẫn đang mở ghi chú này
+        if (token !== tokenRef.current) return;
+        if (r.marks) {
+          rawMarksRef.current = r.marks;
+          rawEndsRef.current = r.ends;
+          rebuildTiming();
+        }
+        setTimingBusy(false);
+      });
+      const { uri, marks, ends } = synth;
+      setTimingBusy(synth.refining);
       if (token !== tokenRef.current) return null; // đã chuyển chế độ / đóng trong lúc chờ
       await setAudioModeAsync({ playsInSilentMode: true });
       const p = createAudioPlayer(uri);
@@ -608,7 +639,7 @@ export function NoteEditor({ draft, groups, words, onSaveWord, onRemoveWord, onS
   // Đang lặp câu n mà chạm 1 lần vào câu n thì phát lại từ đầu câu, vẫn giữ lặp.
   const tapRef = useRef<{ n: number; t: number } | null>(null);
   const tapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const DOUBLE_TAP_MS = 250;
+  const DOUBLE_TAP_MS = 300;
 
   const onSentenceTap = (n: number) => {
     const now = Date.now();
@@ -940,7 +971,7 @@ export function NoteEditor({ draft, groups, words, onSaveWord, onRemoveWord, onS
     <View
       style={[
         StyleSheet.absoluteFill,
-        { backgroundColor: theme.background, paddingTop: insets.top, paddingBottom: insets.bottom },
+        { backgroundColor: theme.background, paddingTop: insets.top }, // đáy không cần inset: thanh tab đã chiếm vùng này
       ]}>
       <View style={styles.header}>
         {mode === 'view' ? (
@@ -1046,6 +1077,11 @@ export function NoteEditor({ draft, groups, words, onSaveWord, onRemoveWord, onS
                   </Pressable>
                 ) : null}
               </View>
+            ) : null}
+            {timingBusy ? (
+              <ThemedText type="small" themeColor="textSecondary" style={{ marginTop: 4 }}>
+                Đang lấy mốc thời gian…
+              </ThemedText>
             ) : null}
             {ttsError ? (
               <ThemedText type="small" style={styles.error}>
@@ -1154,7 +1190,7 @@ export function NoteEditor({ draft, groups, words, onSaveWord, onRemoveWord, onS
         <View
           style={[
             StyleSheet.absoluteFill,
-            { backgroundColor: theme.background, paddingTop: insets.top, paddingBottom: insets.bottom },
+            { backgroundColor: theme.background, paddingTop: insets.top }, // đáy không cần inset: thanh tab đã chiếm vùng này
           ]}>
           <View style={styles.header}>
             <View style={styles.headerSide} />

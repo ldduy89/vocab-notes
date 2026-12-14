@@ -6,7 +6,6 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { NoteEditor } from '@/components/note-editor';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
-import { BottomTabInset } from '@/constants/theme';
 import { useNotes } from '@/hooks/use-notes';
 import { useWords } from '@/hooks/use-words';
 import type { Note, NoteDraft } from '@/types/sheet';
@@ -40,7 +39,7 @@ export default function NotesScreen() {
 
   return (
     <ThemedView className="flex-1">
-      <SafeAreaView className="w-full flex-1" style={{ paddingBottom: BottomTabInset }}>
+      <SafeAreaView className="w-full flex-1" edges={['top', 'left', 'right']}>
         <View className="flex-row items-center justify-between px-4 py-2">
           <ThemedText type="smallBold">Ghi chú</ThemedText>
           <View className="flex-row items-center gap-2">

@@ -257,7 +257,13 @@ function hashOf(s: string): string {
   return (h >>> 0).toString(16);
 }
 
-export type Synth = { uri: string; cached: boolean; marks: number[] | null; ends: number[] | null };
+export type Synth = {
+  uri: string;
+  cached: boolean;
+  marks: number[] | null;
+  ends: number[] | null;
+  refining: boolean; // còn đang tính mốc chính xác ở nền
+};
 
 type CacheMeta = {
   marks: number[] | null;
@@ -345,6 +351,39 @@ async function tryAlign(uri: string, texts: string[], lang: string): Promise<{ m
   }
 }
 
+// Tính mốc chính xác ở nền (Whisper trước, Gemini nếu cần). Xong thì ghi lại cache và báo qua onTiming.
+async function refineTiming(
+  file: File,
+  meta: File,
+  texts: string[],
+  lang: string,
+  pauseMarks: number[] | null,
+  gem: { wav: Uint8Array; keys: string[]; dur: number } | null,
+  onTiming?: (r: Synth) => void,
+): Promise<void> {
+  let marks = pauseMarks;
+  let ends: number[] | null = null;
+  try {
+    const aligned = await tryAlign(file.uri, texts, lang);
+    if (aligned) {
+      marks = aligned.marks;
+      ends = aligned.ends;
+      writeMeta(meta, { marks, ends, src: 'whisper', pauseMarks });
+    } else if (gem) {
+      const g = await timeWithGemini(gem.wav, texts, gem.keys, await getModel(), gem.dur);
+      if (g) {
+        const t = orderedTimes(g);
+        marks = t.starts;
+        ends = t.ends;
+        writeMeta(meta, { marks, ends, src: 'gemini', pauseMarks, geminiMarks: g.starts, geminiEnds: g.ends });
+      }
+    }
+  } catch {
+    // lỗi thì giữ mốc theo khoảng nghỉ
+  }
+  onTiming?.({ uri: file.uri, cached: !gem, marks, ends, refining: false });
+}
+
 const writeMeta = (meta: File, data: CacheMeta): void => {
   meta.create({ overwrite: true });
   meta.write(JSON.stringify(data));
@@ -352,7 +391,11 @@ const writeMeta = (meta: File, data: CacheMeta): void => {
 
 // Đọc cả ghi chú bằng Gemini. Trả về file WAV trong bộ nhớ đệm của máy và thời điểm bắt đầu từng câu.
 // Nếu đã đọc nội dung này trước đó (cùng trình độ, cùng hội thoại) thì dùng lại file cũ, không gọi Gemini.
-export async function synthesizeNote(content: string, noteId: string): Promise<Synth> {
+export async function synthesizeNote(
+  content: string,
+  noteId: string,
+  onTiming?: (r: Synth) => void,
+): Promise<Synth> {
   const keys = await getKeys();
   if (!keys.length) throw new Error('Chưa có key Gemini. Vào tab Cài đặt để thêm key.');
 
@@ -377,15 +420,10 @@ export async function synthesizeNote(content: string, noteId: string): Promise<S
         saved = null;
       }
     }
-    // Mốc cũ (theo khoảng nghỉ) được căn lại bằng Whisper khi có dịch vụ, không gọi Gemini lại
-    if (saved?.src !== 'whisper') {
-      const a = await tryAlign(file.uri, texts, lang);
-      if (a) {
-        writeMeta(meta, { marks: a.marks, ends: a.ends, src: 'whisper' });
-        return { uri: file.uri, cached: true, marks: a.marks, ends: a.ends };
-      }
-    }
-    return { uri: file.uri, cached: true, marks: saved?.marks ?? null, ends: saved?.ends ?? null };
+    // Có mốc rồi thì phát ngay; mốc cũ (theo khoảng nghỉ/Gemini) được căn lại bằng Whisper ở nền
+    const pending = saved?.src !== 'whisper' && !!ALIGN_URL;
+    if (pending) void refineTiming(file, meta, texts, lang, saved?.marks ?? null, null, onTiming);
+    return { uri: file.uri, cached: true, marks: saved?.marks ?? null, ends: saved?.ends ?? null, refining: pending };
   }
 
   let lastErr: Error = new Error('không rõ lỗi');
@@ -420,34 +458,11 @@ export async function synthesizeNote(content: string, noteId: string): Promise<S
       const wav = wavFromPcm(pcm, rate);
       file.write(wav);
 
-      // Ưu tiên: Whisper (nếu có dịch vụ) → mốc Gemini đọc từ audio → khoảng nghỉ.
-      // Lưu cả mốc khoảng nghỉ và mốc Gemini để so sánh.
-      const aligned = await tryAlign(file.uri, texts, lang);
-      let result: CacheMeta;
-      if (aligned) {
-        result = { marks: aligned.marks, ends: aligned.ends, src: 'whisper', pauseMarks: marks };
-      } else {
-        const g = await timeWithGemini(wav, texts, keys, await getModel(), t0);
-        if (g) {
-          const t = orderedTimes(g);
-          result = {
-            marks: t.starts,
-            ends: t.ends,
-            src: 'gemini',
-            pauseMarks: marks,
-            geminiMarks: g.starts,
-            geminiEnds: g.ends,
-          };
-        } else {
-          result = { marks, ends: null, src: 'pause' };
-        }
-      }
-      writeMeta(meta, result);
-      console.log(
-        '[timing]',
-        JSON.stringify({ src: result.src, pause: result.pauseMarks, gemini: result.geminiMarks, final: result.marks }),
-      );
-      return { uri: file.uri, cached: false, marks: result.marks, ends: result.ends ?? null };
+      // Ghi ngay mốc theo khoảng nghỉ để phát luôn; mốc chính xác tính nền rồi báo qua onTiming
+      writeMeta(meta, { marks, ends: null, src: 'pause', pauseMarks: marks });
+      console.log('[timing]', JSON.stringify({ src: 'pause', pause: marks }));
+      void refineTiming(file, meta, texts, lang, marks, { wav, keys, dur: t0 }, onTiming);
+      return { uri: file.uri, cached: false, marks, ends: null, refining: true };
     } catch (e) {
       lastErr = e instanceof Error ? e : new Error(String(e));
     }

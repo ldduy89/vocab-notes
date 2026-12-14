@@ -5,7 +5,6 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
-import { BottomTabInset } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import {
   DEFAULT_MODEL,
@@ -184,7 +183,7 @@ export default function SettingsScreen() {
 
   return (
     <ThemedView className="flex-1">
-      <SafeAreaView className="w-full flex-1" style={{ paddingBottom: BottomTabInset }}>
+      <SafeAreaView className="w-full flex-1" edges={['top', 'left', 'right']}>
         <ScrollView contentContainerClassName="gap-2 p-4 pb-16">
           <ThemedText type="subtitle">Cài đặt</ThemedText>
 
