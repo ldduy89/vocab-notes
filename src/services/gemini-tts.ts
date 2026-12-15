@@ -19,11 +19,11 @@ import {
 
 // Các model TTS thử lần lượt (giống server)
 export const TTS_MODELS = [
-  'gemini-2.5-pro-preview-tts',
   'gemini-2.5-flash-preview-tts',
+  'gemini-2.5-pro-preview-tts',
   'gemini-3.1-flash-tts-preview',
-  'gemini-3.8-flash-tts',
   'gemini-3.8-flash-lite-tts',
+  'gemini-3.8-flash-tts',
 ] as const;
 
 // Chỉ hai model này cần tách hội thoại thành từng lượt nói (mỗi lượt khai báo speaker) và nhận cách đọc qua systemInstruction;
